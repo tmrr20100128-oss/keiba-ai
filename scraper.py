@@ -401,7 +401,23 @@ def get_shutuba_past(race_id: str) -> RaceInfo:
         h = _parse_horse_row(tr)
         if h:
             info.horses.append(h)
+    dedupe_horses(info)
     return info
+
+
+def dedupe_horses(info: RaceInfo) -> None:
+    """同じ馬がページ内に重複して載っている場合に1頭にまとめる（情報の多い行を残す）"""
+    best: dict = {}
+    order = []
+    for h in info.horses:
+        key = h.horse_id or h.name
+        score = (1 if h.umaban else 0, len(h.past), 1 if h.odds else 0)
+        if key not in best:
+            order.append(key)
+            best[key] = (score, h)
+        elif score > best[key][0]:
+            best[key] = (score, h)
+    info.horses = [best[k][1] for k in order]
 
 
 def _merge_shutuba(info: RaceInfo) -> None:
@@ -455,13 +471,14 @@ def get_odds(race_id: str, bet_type: int) -> tuple[str, dict]:
     return status, out
 
 
-def get_race(race_id: str, with_combo_odds: bool = True) -> tuple[RaceInfo, dict, dict]:
+def get_race(race_id: str, with_combo_odds: bool = True, light: bool = False) -> tuple[RaceInfo, dict, dict]:
     """
     レースの全データ取得
     return (RaceInfo, 三連複オッズ, 三連単オッズ)
     """
     info = get_shutuba_past(race_id)
-    _merge_shutuba(info)
+    if not light:
+        _merge_shutuba(info)
     status, win = get_odds(race_id, 1)
     info.odds_status = status
 

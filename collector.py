@@ -225,6 +225,10 @@ def record_prediction(date: str, rid: str, bucket: str, snap: dict) -> None:
         info, _, _ = guard(scraper.get_race, rid, with_combo_odds=False)
     else:
         info = dict_to_race(ent["race"])
+        scraper.dedupe_horses(info)
+        nums = [h for h in info.horses if h.umaban]
+        if nums and len(nums) < len(info.horses):
+            info.horses = nums
     if not all(h.umaban for h in info.horses):
         return
     win = snap["win"]
