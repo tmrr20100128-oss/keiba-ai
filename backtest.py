@@ -1,0 +1,120 @@
+# -*- coding: utf-8 -*-
+"""
+成績集計：終わったレースをAIに予想させ、実際の結果と突き合わせて記録する
+記録は records.json に保存（Streamlit Cloud では再起動で消えるので、CSVで保存しておくと安心）
+"""
+from __future__ import annotations
+
+import json
+import os
+from typing import Callable, Optional
+
+import scraper
+import model
+
+RECORD_FILE = os.path.join(os.path.dirname(os.path.abspath(__file__)), "records.json")
+GROUPS = [("main", "本線"), ("rival", "対抗"), ("longshot", "穴"), ("trio", "三連複")]
+
+
+# ---------------------------------------------------------------- 的中判定
+def ticket_hit(t, result) -> bool:
+    if not result:
+        return False
+    if t.kind == "三連単":
+        return any(c == tuple(t.combo) for c, _ in result["payouts"].get("3連単", []))
+    return any(tuple(sorted(c)) == tuple(sorted(t.combo)) for c, _ in result["payouts"].get("3連複", []))
+
+
+def ticket_payout(t, result) -> int:
+    """100円あたりの払戻"""
+    key = "3連単" if t.kind == "三連単" else "3連複"
+    for c, yen in result["payouts"].get(key, []):
+        same = (c == tuple(t.combo)) if t.kind == "三連単" else (tuple(sorted(c)) == tuple(sorted(t.combo)))
+        if same:
+            return yen
+    return 0
+
+
+def evaluate(pred, result, date_str: str) -> dict:
+    """1レース分の成績"""
+    info = pred.info
+    rec = {
+        "race_id": info.race_id, "date": date_str, "venue": info.venue, "race_no": info.race_no,
+        "name": info.name, "conf": pred.confidence[:1], "spent": 0, "ret": 0, "hit": False,
+    }
+    for key, _ in GROUPS:
+        ts = {"main": pred.main, "rival": pred.rival, "longshot": pred.longshot, "trio": pred.trio_value}[key]
+        spent = sum(t.stake for t in ts)
+        ret = sum(ticket_payout(t, result) * t.stake // 100 for t in ts if t.stake and ticket_hit(t, result))
+        hit = any(t.stake and ticket_hit(t, result) for t in ts)
+        rec[f"{key}_spent"], rec[f"{key}_ret"], rec[f"{key}_hit"] = spent, ret, hit
+        rec["spent"] += spent
+        rec["ret"] += ret
+        rec["hit"] = rec["hit"] or hit
+    # ◎の成績
+    order = {o["umaban"]: o["rank"] for o in result["order"]}
+    hon = max(pred.evals, key=lambda e: e.p_win)
+    rec["honmei_rank"] = order.get(hon.horse.umaban, "-")
+    return rec
+
+
+# ---------------------------------------------------------------- 保存
+def load_records() -> dict:
+    try:
+        with open(RECORD_FILE, encoding="utf-8") as f:
+            return json.load(f)
+    except Exception:
+        return {}
+
+
+def save_record(rec: dict) -> None:
+    recs = load_records()
+    recs[rec["race_id"]] = rec
+    try:
+        with open(RECORD_FILE, "w", encoding="utf-8") as f:
+            json.dump(recs, f, ensure_ascii=False)
+    except Exception:
+        pass
+
+
+def clear_records() -> None:
+    try:
+        os.remove(RECORD_FILE)
+    except FileNotFoundError:
+        pass
+
+
+def import_records(rows: list[dict]) -> int:
+    recs = load_records()
+    for r in rows:
+        if r.get("race_id"):
+            recs[str(r["race_id"])] = r
+    with open(RECORD_FILE, "w", encoding="utf-8") as f:
+        json.dump(recs, f, ensure_ascii=False)
+    return len(rows)
+
+
+# ---------------------------------------------------------------- 1日分をまとめて集計
+def run_day(date_str: str, venues: Optional[list] = None, budget: int = 3000, mw: float = 0.5,
+            progress: Optional[Callable[[float, str], None]] = None) -> list[dict]:
+    races = scraper.get_race_list(date_str)
+    if venues:
+        races = [r for r in races if r["venue"] in venues]
+    out = []
+    for i, r in enumerate(races):
+        if progress:
+            progress(i / max(len(races), 1), f'{r["venue"]}{r["race_no"]}R {r["name"]}')
+        try:
+            info, trio, tri = scraper.get_race(r["race_id"], with_combo_odds=False, light=True)
+            result = scraper.get_result(r["race_id"])
+            if not result or len(info.horses) < 3:
+                continue
+            pred = model.predict(info, trio, tri, market_weight=mw, budget=budget)
+            rec = evaluate(pred, result, date_str)
+            save_record(rec)
+            out.append(rec)
+        except Exception:
+            continue
+    if progress:
+        progress(1.0, "完了")
+    return out

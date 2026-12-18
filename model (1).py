@@ -1,0 +1,561 @@
+# -*- coding: utf-8 -*-
+"""
+予想エンジン
+
+考え方（プロの馬券師が使う定番の手法をまとめたもの）
+ 1. 近走から「能力値」を作る（着順・着差・クラス・距離/馬場の近さ・新しさで重み付け）
+ 2. コース適性・距離適性・展開（脚質×ペース）・枠・騎手・斤量・間隔・年齢で補正
+ 3. 能力値 → 勝率に変換し、オッズ（市場の評価）とブレンドして最終勝率を推定
+    （香港のベンター氏などが使った「ファンダメンタル×市場」モデルの考え方）
+ 4. 勝率から 3着以内の確率・三連単/三連複の的中確率を計算（Harville＋補正）
+ 5. 期待値 = 的中確率 × オッズ。1.0を超える買い目が「理論上プラス」
+"""
+from __future__ import annotations
+
+import itertools
+import math
+from dataclasses import dataclass, field
+from typing import Optional
+
+from scraper import RaceInfo, Horse
+
+# ---------------------------------------------------------------- 定数
+CLASS_LEVEL = {
+    "新馬": 1, "未出走": 1, "未勝利": 1, "1勝": 2, "2勝": 3, "3勝": 4,
+    "OP": 5, "L": 5.5, "重賞": 5.5, "GIII": 6, "G3": 6, "JpnIII": 5.5,
+    "GII": 7, "G2": 7, "JpnII": 6.5, "GI": 8, "G1": 8, "JpnI": 7.5,
+}
+# 小回り・直線が短い（前が残りやすい）
+FRONT_FRIENDLY = {"中山", "福島", "小倉", "函館", "札幌"}
+# 直線が長い（差しが届きやすい）
+CLOSER_FRIENDLY = {"東京", "新潟", "京都", "阪神", "中京"}
+
+JOCKEY_TIER1 = ["ルメール", "ルメー", "川田", "モレイラ", "レーン", "ムーア", "Ｃ．デム", "Ｍ．デム"]
+JOCKEY_TIER2 = ["戸崎", "坂井", "武豊", "松山", "岩田望", "横山武", "西村淳", "鮫島克",
+                "北村友", "佐々木", "団野", "菅原明", "横山和", "岩田康", "池添", "幸",
+                "田口", "丹内", "津村", "三浦", "吉田隼", "浜中", "藤岡佑"]
+
+# 着順以外の重み
+W = dict(
+    ability=1.00, aptitude=0.35, pace=0.25, jockey=0.20, gate=0.10,
+    weight=0.10, freshness=0.20, age=0.10, last3f=0.25,
+)
+SOFTMAX_K = 3.2           # 能力差を勝率差に変換する強さ
+TAKEOUT = {"win": 0.80, "trio": 0.75, "trifecta": 0.725}   # 払戻率
+LAMBDA2, LAMBDA3 = 0.81, 0.65   # 2着・3着確率の補正（Lo & Bacon-Shone）
+
+
+def race_class_level(info: RaceInfo) -> float:
+    if info.grade in CLASS_LEVEL:
+        return CLASS_LEVEL[info.grade]
+    t = info.class_text + " " + info.name
+    for k in ["新馬", "未勝利", "1勝", "2勝", "3勝"]:
+        if k in t:
+            return CLASS_LEVEL[k]
+    if "500万" in t:
+        return 2
+    if "1000万" in t:
+        return 3
+    if "1600万" in t:
+        return 4
+    if "オープン" in t:
+        return 5
+    return 3
+
+
+def past_class_level(grade: str, cur: float) -> float:
+    return CLASS_LEVEL.get(grade, cur)
+
+
+# ---------------------------------------------------------------- 結果
+@dataclass
+class HorseEval:
+    horse: Horse
+    ability: float = 0.0
+    aptitude: float = 0.0
+    pace: float = 0.0
+    jockey: float = 0.0
+    gate: float = 0.0
+    weight: float = 0.0
+    freshness: float = 0.0
+    age: float = 0.0
+    last3f: float = 0.0
+    total: float = 0.0
+    p_model: float = 0.0
+    p_market: float = 0.0
+    p_win: float = 0.0
+    p_top2: float = 0.0
+    p_top3: float = 0.0
+    value: float = 1.0               # 最終勝率 / 市場勝率（1以上＝過小評価されている）
+    mark: str = ""
+    runstyle: str = ""
+    comments: list = field(default_factory=list)
+    data_count: int = 0
+    same_cond_record: str = ""
+
+
+@dataclass
+class Ticket:
+    kind: str                         # 三連単 / 三連複
+    combo: tuple
+    prob: float
+    odds: Optional[float]
+    odds_estimated: bool
+    ev: float
+    stake: int = 0
+    rank: str = "B"                   # 自信度 S / A / B
+
+
+@dataclass
+class Prediction:
+    info: RaceInfo
+    evals: list
+    pace_forecast: str
+    pace_comment: str
+    main: list            # 本線
+    rival: list           # 対抗
+    longshot: list        # 穴
+    trio_value: list      # 期待値の高い三連複
+    confidence: str
+    summary: str
+
+
+# ---------------------------------------------------------------- 特徴量
+def _runstyle(h: Horse) -> tuple[str, float]:
+    """脚質判定と平均先行度（0=先頭 1=最後方）"""
+    rels = []
+    for p in h.past[:5]:
+        if p.passing and p.field_size and p.field_size > 1:
+            rels.append((p.passing[0] - 1) / (p.field_size - 1))
+    if rels:
+        r = sum(rels) / len(rels)
+    else:
+        r = {"逃": 0.05, "先": 0.25, "差": 0.6, "追": 0.85}.get(h.style, 0.5)
+    style = "逃げ" if r < 0.12 else "先行" if r < 0.35 else "差し" if r < 0.7 else "追込"
+    return style, r
+
+
+def _race_perf(p, cur_level: float) -> Optional[float]:
+    if p.finish is None:
+        return -0.3 if p.finish_raw in ("中", "失") else None
+    fs = p.field_size or 12
+    pos = 1 - (p.finish - 1) / max(fs - 1, 1)
+    if p.margin is None:
+        ms = pos
+    else:
+        ms = max(-0.6, min(1.25, 1 - p.margin / 1.6))
+    raw = 0.35 * pos + 0.65 * ms
+    raw += 0.13 * (past_class_level(p.grade, cur_level) - cur_level)
+    if p.surface == "障":
+        raw -= 0.1
+    return raw
+
+
+def evaluate(info: RaceInfo, market_weight: float = 0.5) -> list[HorseEval]:
+    cur = race_class_level(info)
+    n = len(info.horses)
+    evals = []
+
+    # --- 展開（ペース）予想
+    styles = {h.horse_id: _runstyle(h) for h in info.horses}
+    n_front = sum(1 for s, r in styles.values() if r < 0.15)
+    n_lead = sum(1 for s, r in styles.values() if r < 0.35)
+
+    # --- 上がり3Fの比較（同じ馬場・距離±400mでのベスト）
+    best3f = {}
+    for h in info.horses:
+        vals = [p.last3f for p in h.past if p.last3f and p.surface == info.surface
+                and p.distance and info.distance and abs(p.distance - info.distance) <= 400]
+        if vals:
+            best3f[h.horse_id] = min(vals)
+    if best3f:
+        mu = sum(best3f.values()) / len(best3f)
+        sd = (sum((v - mu) ** 2 for v in best3f.values()) / len(best3f)) ** 0.5 or 0.5
+    w_mean = [h.weight_carried for h in info.horses if h.weight_carried]
+    w_mean = sum(w_mean) / len(w_mean) if w_mean else 55
+
+    for h in info.horses:
+        e = HorseEval(horse=h)
+        e.runstyle, rel_front = styles[h.horse_id]
+        e.data_count = len(h.past)
+
+        # 1) 能力値
+        num = den = 0.0
+        best = -9
+        rec = [0.0] * 5   # 同条件 [1着,2着,3着,着外]
+        for i, p in enumerate(h.past[:5]):
+            perf = _race_perf(p, cur)
+            if perf is None:
+                continue
+            w_recent = [1.0, 0.85, 0.72, 0.6, 0.5][i]
+            w_surf = 1.0 if p.surface == info.surface else 0.45
+            w_dist = math.exp(-abs((p.distance or info.distance or 1600) - (info.distance or 1600)) / 700)
+            w = w_recent * w_surf * (0.5 + 0.5 * w_dist)
+            num += perf * w
+            den += w
+            best = max(best, perf * (0.6 + 0.4 * w_surf))
+        if den > 0:
+            e.ability = 0.7 * (num / den) + 0.3 * best
+        else:
+            e.ability = None  # データなし
+
+        # 2) 適性（同じ馬場・近い距離・同じ競馬場での成績）
+        apt, cnt = 0.0, 0
+        top3 = runs = 0
+        for p in h.past:
+            if p.finish is None or p.surface != info.surface:
+                continue
+            if p.distance and info.distance and abs(p.distance - info.distance) <= 200:
+                runs += 1
+                if p.finish <= 3:
+                    top3 += 1
+                    apt += 0.5 if p.finish == 1 else 0.3
+                elif p.finish >= 10:
+                    apt -= 0.15
+                cnt += 1
+            if p.venue == info.venue and p.finish <= 3:
+                apt += 0.15
+        if h.past and not any(p.surface == info.surface for p in h.past):
+            apt -= 0.35
+            e.comments.append(f"今回初の{ '芝' if info.surface=='芝' else 'ダート' }（未知数）")
+        e.aptitude = apt
+        if runs:
+            e.same_cond_record = f"{top3}/{runs}"
+
+        # 3) 展開
+        pace_bonus = 0.0
+        if n_front >= 3 or n_lead >= max(5, n * 0.4):
+            pace_bonus = (rel_front - 0.45) * 0.8      # ハイペース → 差し有利
+        elif n_front <= 1:
+            pace_bonus = (0.45 - rel_front) * 0.8      # スロー → 前有利
+        if info.venue in FRONT_FRIENDLY:
+            pace_bonus += (0.45 - rel_front) * 0.3
+        elif info.venue in CLOSER_FRIENDLY and info.distance and info.distance >= 1600:
+            pace_bonus += (rel_front - 0.45) * 0.15
+        e.pace = pace_bonus
+
+        # 4) 騎手
+        j = h.jockey or ""
+        if any(j.startswith(t) or t in j for t in JOCKEY_TIER1):
+            e.jockey = 0.35
+        elif any(j.startswith(t) for t in JOCKEY_TIER2):
+            e.jockey = 0.15
+        if h.past and h.past[0].jockey and j and not h.past[0].jockey.startswith(j[:2]):
+            if e.jockey >= 0.35:
+                e.comments.append(f"トップ騎手 {j} に乗り替わり")
+
+        # 5) 枠（確定後のみ）
+        if h.waku and n >= 8 and info.distance:
+            rel = (h.umaban - 1) / max(n - 1, 1)
+            if info.surface == "芝" and info.distance <= 1600:
+                e.gate = (0.5 - rel) * 0.35             # 芝の短距離は内枠有利
+            elif info.surface == "ダ":
+                e.gate = (rel - 0.5) * 0.15             # ダートは外枠がやや有利（砂をかぶらない）
+            if info.venue == "中山" and info.distance == 2500 or info.venue == "東京" and info.distance == 2000:
+                e.gate += (0.5 - rel) * 0.3
+
+        # 6) 斤量
+        if h.weight_carried:
+            e.weight = (w_mean - h.weight_carried) * 0.06
+
+        # 7) 間隔
+        f = 0.0
+        if h.interval_weeks is not None:
+            if h.interval_weeks == 0:
+                f -= 0.1
+            elif h.interval_weeks >= 12:
+                f -= 0.2
+                if "鉄砲" in h.rest_note:
+                    try:
+                        rec_ = [int(x) for x in h.rest_note.split("鉄砲")[1].split("[")[1].split("]")[0].split(".")]
+                        if sum(rec_) and (rec_[0] + rec_[1] + rec_[2]) / sum(rec_) >= 0.5:
+                            f += 0.2
+                            e.comments.append("休み明けでも走るタイプ")
+                    except Exception:
+                        pass
+                if f < 0:
+                    e.comments.append("休み明け（叩いてから良くなる可能性）")
+            elif 3 <= h.interval_weeks <= 8:
+                f += 0.05
+        if h.body_weight_diff is not None and abs(h.body_weight_diff) >= 12:
+            f -= 0.15
+            e.comments.append(f"馬体重 {h.body_weight_diff:+d}kg と大幅増減")
+        e.freshness = f
+
+        # 8) 年齢
+        if h.age:
+            if h.age >= 7:
+                e.age = -0.15 * (h.age - 6)
+            elif h.age <= 3 and cur <= 4:
+                e.age = 0.1   # 若馬は上積みがある
+
+        # 9) 上がり
+        if h.horse_id in best3f:
+            e.last3f = -(best3f[h.horse_id] - mu) / sd * 0.3
+            if best3f[h.horse_id] == min(best3f.values()):
+                e.comments.append(f"メンバー最速級の末脚（上がり{best3f[h.horse_id]}）")
+
+        evals.append(e)
+
+    # --- データなし（新馬など）は平均-αで補完
+    known = [e.ability for e in evals if e.ability is not None]
+    base = (sum(known) / len(known) - 0.1) if known else 0.0
+    for e in evals:
+        if e.ability is None:
+            e.ability = base
+            e.comments.append("過去データなし（新馬/初出走）→ オッズ重視で評価")
+
+    for e in evals:
+        e.total = (W["ability"] * e.ability + W["aptitude"] * e.aptitude + W["pace"] * e.pace
+                   + W["jockey"] * e.jockey + W["gate"] * e.gate + W["weight"] * e.weight
+                   + W["freshness"] * e.freshness + W["age"] * e.age + W["last3f"] * e.last3f)
+
+    # --- 市場勝率（人気薄の過大評価を補正）
+    inv = [(1 / e.horse.odds) ** 1.12 if e.horse.odds else None for e in evals]
+    has_market = all(v is not None for v in inv)
+    if has_market:
+        s = sum(inv)
+        for e, v in zip(evals, inv):
+            e.p_market = v / s
+
+    # --- 勝率へ変換（能力差→勝率の“自信の強さ”を市場と同程度に合わせる）
+    totals = [e.total for e in evals]
+    k = SOFTMAX_K
+    if has_market and len(evals) > 2:
+        target = _entropy([e.p_market for e in evals])
+        lo, hi = 0.3, 25.0
+        for _ in range(40):
+            mid = (lo + hi) / 2
+            if _entropy(_softmax(totals, mid)) > target:
+                lo = mid
+            else:
+                hi = mid
+        k = (lo + hi) / 2
+    for e, x in zip(evals, _softmax(totals, k)):
+        e.p_model = x
+    if not has_market:
+        for e in evals:
+            e.p_market = e.p_model
+        market_weight = 0.0
+
+    # --- ブレンド（対数空間）
+    mw = market_weight
+    for e in evals:
+        e.p_win = math.exp((1 - mw) * math.log(max(e.p_model, 1e-6)) + mw * math.log(max(e.p_market, 1e-6)))
+    s = sum(e.p_win for e in evals)
+    for e in evals:
+        e.p_win /= s
+        e.value = e.p_win / e.p_market if e.p_market else 1.0
+
+    # --- 着順確率
+    p = [e.p_win for e in evals]
+    top2, top3 = place_probs(p)
+    for e, a, b in zip(evals, top2, top3):
+        e.p_top2, e.p_top3 = a, b
+    return evals
+
+
+# ---------------------------------------------------------------- 確率計算
+def _softmax(xs, k):
+    mx = max(xs)
+    ex = [math.exp(k * (x - mx)) for x in xs]
+    s = sum(ex)
+    return [x / s for x in ex]
+
+
+def _entropy(p):
+    return -sum(x * math.log(x) for x in p if x > 0)
+
+
+def _pow_norm(p, lam):
+    return [x ** lam for x in p]
+
+
+def trifecta_probs(p: list[float]) -> dict:
+    """全ての三連単の確率 {(i,j,k): prob}（i,j,k は p のインデックス）"""
+    n = len(p)
+    p2, p3 = _pow_norm(p, LAMBDA2), _pow_norm(p, LAMBDA3)
+    s2, s3 = sum(p2), sum(p3)
+    out = {}
+    for i in range(n):
+        d2 = s2 - p2[i]
+        for j in range(n):
+            if j == i:
+                continue
+            pij = p[i] * p2[j] / d2
+            d3 = s3 - p3[i] - p3[j]
+            for k in range(n):
+                if k == i or k == j:
+                    continue
+                out[(i, j, k)] = pij * p3[k] / d3
+    return out
+
+
+def place_probs(p):
+    n = len(p)
+    tri = trifecta_probs(p) if n >= 3 else {}
+    t2 = [0.0] * n
+    t3 = [0.0] * n
+    for (i, j, k), v in tri.items():
+        t2[i] += v; t2[j] += v
+        t3[i] += v; t3[j] += v; t3[k] += v
+    return t2, t3
+
+
+def trio_from_tri(tri: dict) -> dict:
+    out = {}
+    for (i, j, k), v in tri.items():
+        key = tuple(sorted((i, j, k)))
+        out[key] = out.get(key, 0) + v
+    return out
+
+
+# ---------------------------------------------------------------- 買い目
+def _key(nums) -> str:
+    return "".join(f"{n:02d}" for n in nums)
+
+
+def _alloc(tickets: list[Ticket], budget: int):
+    """的中確率に比例して100円単位で配分（最低100円）"""
+    if not tickets or budget <= 0:
+        return
+    tot = sum(t.prob for t in tickets)
+    units = budget // 100
+    base = [max(1, int(units * t.prob / tot)) for t in tickets]
+    while sum(base) > units and max(base) > 1:
+        base[base.index(max(base))] -= 1
+    for t, u in zip(tickets, base):
+        t.stake = u * 100
+
+
+def predict(info: RaceInfo, trio_odds: dict, tri_odds: dict, market_weight: float = 0.5,
+            budget: int = 3000, min_trio_prob: float = 0.01) -> Prediction:
+    evals = evaluate(info, market_weight)
+    n = len(evals)
+    nums = [e.horse.umaban for e in evals]
+
+    # --- 印
+    order = sorted(range(n), key=lambda i: -evals[i].p_win)
+    marks = ["◎", "○", "▲", "△", "△"]
+    for r, i in enumerate(order[:5]):
+        evals[i].mark = marks[r]
+    # ☆ 穴馬：市場評価より明らかに強いと判断した人気薄
+    cand = [i for i in order[3:] if (evals[i].horse.odds or 0) >= 12 and evals[i].value >= 1.15
+            and evals[i].p_top3 >= 0.12]
+    if not cand:
+        cand = [i for i in order[3:] if (evals[i].horse.odds or 0) >= 10]
+        cand.sort(key=lambda i: -evals[i].value)
+    ana = cand[0] if cand else (order[5] if n > 5 else order[-1])
+    if evals[ana].mark in ("", "△"):
+        evals[ana].mark = "☆"
+
+    # --- 展開コメント
+    fronts = [e for e in evals if e.runstyle == "逃げ"]
+    leads = [e for e in evals if e.runstyle in ("逃げ", "先行")]
+    if len(fronts) >= 3 or len(leads) >= max(5, n * 0.4):
+        pace, pc = "ハイペース", "逃げ・先行馬が多く、前が競り合ってペースが速くなりそう。後ろから差す馬に展開が向く。"
+    elif len(fronts) <= 1:
+        pace, pc = "スローペース", "逃げ馬が少なく、ゆったりした流れになりそう。前にいる馬が残りやすい。"
+    else:
+        pace, pc = "平均ペース", "極端な流れにはなりにくい。実力通りに決まりやすい。"
+    if fronts:
+        pc += f"（逃げ候補: {'・'.join(f'{e.horse.umaban}{e.horse.name}' for e in fronts[:3])}）"
+
+    # --- 三連単・三連複の確率
+    p = [e.p_win for e in evals]
+    pm = [e.p_market for e in evals]
+    tri = trifecta_probs(p)
+    tri_m = trifecta_probs(pm)
+    trio = trio_from_tri(tri)
+    trio_m = trio_from_tri(tri_m)
+
+    def tri_ticket(c):
+        combo = tuple(nums[x] for x in c)
+        o = tri_odds.get(_key(combo))
+        est = o is None
+        if est:
+            o = round(TAKEOUT["trifecta"] / max(tri_m[c], 1e-7), 1)
+        return Ticket("三連単", combo, tri[c], o, est, tri[c] * o)
+
+    def trio_ticket(c):
+        combo = tuple(sorted(nums[x] for x in c))
+        o = trio_odds.get(_key(combo))
+        est = o is None
+        if est:
+            o = round(TAKEOUT["trio"] / max(trio_m[c], 1e-7), 1)
+        return Ticket("三連複", combo, trio[c], o, est, trio[c] * o)
+
+    top = sorted(tri, key=lambda c: -tri[c])
+    hon, tai = order[0], order[1]
+
+    # 本線：◎1着固定、2・3着は上位評価馬
+    main = [tri_ticket(c) for c in top if c[0] == hon][:6]
+    # 対抗：○1着（◎が負けるシナリオ）
+    rival = [tri_ticket(c) for c in top if c[0] == tai][:4]
+    # 穴：☆が絡む組み合わせのうち期待値が高いもの
+    ana_c = [c for c in tri if ana in c[:2] and tri[c] >= 0.0015]
+    ana_t = sorted((tri_ticket(c) for c in ana_c), key=lambda t: -t.ev)[:4]
+    if not ana_t:
+        ana_t = sorted((tri_ticket(c) for c in tri if ana in c), key=lambda t: -t.prob)[:4]
+
+    # 期待値の高い三連複
+    trio_t = [trio_ticket(c) for c in trio if trio[c] >= min_trio_prob]
+    trio_t.sort(key=lambda t: -t.ev)
+    trio_t = trio_t[:8]
+
+    # 予算配分：本線50% 対抗20% 穴10% 三連複20%
+    _alloc(main, int(budget * 0.5) // 100 * 100)
+    _alloc(rival, int(budget * 0.2) // 100 * 100)
+    _alloc(ana_t, int(budget * 0.1) // 100 * 100)
+    _alloc([t for t in trio_t if t.ev >= 1.0][:5] or trio_t[:3], int(budget * 0.2) // 100 * 100)
+
+    # 自信度
+    gap = evals[order[0]].p_win - evals[order[1]].p_win
+    top_p = evals[order[0]].p_win
+    if top_p >= 0.33 and gap >= 0.10:
+        conf = "S（鉄板級）"
+    elif top_p >= 0.22:
+        conf = "A（自信あり）"
+    else:
+        conf = "B（混戦）"
+
+    # 買い目ごとの自信度（当たりやすさ6割＋期待値4割）
+    for kind in ("三連単", "三連複"):
+        ts = [t for t in main + rival + ana_t + trio_t if t.kind == kind]
+        if not ts:
+            continue
+        probs = sorted(t.prob for t in ts)
+        for t in ts:
+            pct = sum(1 for p in probs if p <= t.prob) / len(probs)
+            score = 0.6 * pct + 0.4 * min(t.ev / 1.5, 1.0)
+            t.rank = "S" if score >= 0.72 else ("A" if score >= 0.45 else "B")
+
+    h0 = evals[order[0]]
+    summary = (f"◎{h0.horse.umaban}{h0.horse.name}（AI勝率{h0.p_win*100:.0f}%）を本命。"
+               f"展開は{pace}想定。"
+               f"穴は☆{evals[ana].horse.umaban}{evals[ana].horse.name}（{evals[ana].horse.odds or '-'}倍）。")
+
+    # 寸評の追加
+    for e in evals:
+        if e.value >= 1.3 and (e.horse.odds or 0) >= 8 and e.p_top3 >= 0.15:
+            e.comments.insert(0, f"オッズの割に能力上位（妙味あり）")
+        elif e.value <= 0.8 and (e.horse.popularity or 99) <= 3:
+            e.comments.insert(0, "人気ほどの信頼性はない（過剰人気気味）")
+        if e.same_cond_record:
+            a, b = map(int, e.same_cond_record.split("/"))
+            if a > 0:
+                e.comments.append(f"今回と同じ条件で3着内 {a}回（{b}戦中）")
+            elif b >= 3:
+                e.comments.append(f"今回と同じ条件で{b}戦して3着内なし")
+        if e.pace > 0.12:
+            e.comments.append(f"展開が向きそう（{e.runstyle}）")
+        elif e.pace < -0.12:
+            e.comments.append(f"展開は不向き（{e.runstyle}）")
+        if e.horse.past:
+            last = e.horse.past[0]
+            if last.finish == 1:
+                e.comments.append("前走勝ち（勢いあり）")
+            elif last.finish and last.finish <= 3 and last.margin is not None and last.margin <= 0.3:
+                e.comments.append("前走は僅差の好走")
+
+    return Prediction(info, evals, pace, pc, main, rival, ana_t, trio_t, conf, summary)
