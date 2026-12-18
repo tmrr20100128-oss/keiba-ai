@@ -1,0 +1,85 @@
+name: collect
+
+on:
+  schedule:
+    - cron: "*/10 23 * * 5,6,0"
+    - cron: "*/10 0-7 * * 6,0,1"
+    - cron: "5 9 * * 5,6,0"
+    - cron: "40 22 * * 5,6,0"
+    - cron: "45 8,11 * * 6,0,1"
+    - cron: "20 17 * * *"
+  workflow_dispatch:
+    inputs:
+      job:
+        description: "entries / odds / results / backfill / status"
+        default: "status"
+      arg:
+        description: "date YYYYMMDD or backfill days"
+        default: ""
+
+permissions:
+  contents: write
+
+concurrency:
+  group: collect
+  cancel-in-progress: false
+
+jobs:
+  run:
+    runs-on: ubuntu-latest
+    timeout-minutes: 55
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: install
+        run: pip install requests beautifulsoup4 lxml
+
+      - name: prepare data branch
+        env:
+          TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          git config --global user.name "keiba-bot"
+          git config --global user.email "keiba-bot@users.noreply.github.com"
+          URL="https://x-access-token:${TOKEN}@github.com/${{ github.repository }}.git"
+          if git ls-remote --exit-code --heads "$URL" data > /dev/null; then
+            git clone --depth 1 --branch data "$URL" data
+          else
+            mkdir data && cd data && git init -b data && git remote add origin "$URL"
+          fi
+
+      - name: pick job
+        id: pick
+        run: |
+          case "${{ github.event.schedule }}" in
+            "*/10 23 * * 5,6,0"|"*/10 0-7 * * 6,0,1") J=odds ;;
+            "5 9 * * 5,6,0"|"40 22 * * 5,6,0") J=entries ;;
+            "45 8,11 * * 6,0,1") J=results ;;
+            "20 17 * * *") J=backfill ;;
+            *) J="${{ github.event.inputs.job }}" ;;
+          esac
+          echo "job=${J:-status}" >> "$GITHUB_OUTPUT"
+
+      - name: run
+        env:
+          DATA_DIR: data
+          TIME_BUDGET_SEC: "2400"
+          BACKFILL_SCAN_DAYS: "14"
+          BACKFILL_UNTIL: "20220101"
+        run: python collector.py ${{ steps.pick.outputs.job }} ${{ github.event.inputs.arg }}
+
+      - name: save
+        if: always()
+        run: |
+          cd data
+          git add -A
+          if git diff --cached --quiet; then echo "no change"; exit 0; fi
+          git commit -q -m "data: ${{ steps.pick.outputs.job }} $(TZ=Asia/Tokyo date '+%F %H:%M')"
+          for i in 1 2 3; do
+            git push -q origin data && exit 0
+            git pull -q --rebase origin data
+          done
+          exit 1
