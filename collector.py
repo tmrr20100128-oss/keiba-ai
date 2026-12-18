@@ -1,0 +1,393 @@
+# -*- coding: utf-8 -*-
+"""
+データ自動収集（GitHub Actions から実行）
+
+  python collector.py entries  [YYYYMMDD]   出馬表・馬柱・初期オッズ（前日夕方／当日朝）
+  python collector.py odds     [YYYYMMDD]   オッズのスナップショット＋その時点のAI予想を記録（10分ごと）
+  python collector.py results  [YYYYMMDD]   着順・払戻
+  python collector.py backfill [日数]       過去レースを少しずつ取得（学習用）
+  python collector.py status                状態ファイルの更新だけ
+
+保存先は環境変数 DATA_DIR（既定 ./data）。1レース1ファイルの日付別保存で、過去ファイルは書き換えない。
+netkeiba が 403/429 を返したら、その回の処理をすぐ止める。
+"""
+from __future__ import annotations
+
+import gzip
+import json
+import os
+import sys
+import time
+import traceback
+from dataclasses import asdict
+from datetime import datetime, timedelta, timezone
+
+import requests
+
+import scraper
+import model
+from scraper import RaceInfo, Horse, PastRace
+
+JST = timezone(timedelta(hours=9))
+DATA_DIR = os.environ.get("DATA_DIR", os.path.join(os.path.dirname(os.path.abspath(__file__)), "data"))
+DATA_VERSION = "1"
+SOURCE = "netkeiba"
+TIME_BUDGET_SEC = int(os.environ.get("TIME_BUDGET_SEC", "2400"))   # 1回の実行の上限（秒）
+_started = time.time()
+
+
+class AccessDenied(Exception):
+    pass
+
+
+# ---------------------------------------------------------------- 共通
+def now_jst() -> datetime:
+    return datetime.now(JST)
+
+
+def meta() -> dict:
+    return {"fetched_at": now_jst().isoformat(timespec="seconds"), "source": SOURCE, "data_version": DATA_VERSION}
+
+
+def path(*parts) -> str:
+    p = os.path.join(DATA_DIR, *parts)
+    os.makedirs(os.path.dirname(p), exist_ok=True)
+    return p
+
+
+def write_json(p: str, obj, gz: bool = False) -> None:
+    data = json.dumps(obj, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
+    if gz:
+        with gzip.open(p, "wb") as f:
+            f.write(data)
+    else:
+        with open(p, "wb") as f:
+            f.write(data)
+
+
+def read_json(p: str):
+    opener = gzip.open if p.endswith(".gz") else open
+    with opener(p, "rb") as f:
+        return json.loads(f.read().decode("utf-8"))
+
+
+def log_issue(date: str, kind: str, race_id: str, detail: str) -> None:
+    p = path("logs", f"quality_{date}.jsonl")
+    with open(p, "a", encoding="utf-8") as f:
+        f.write(json.dumps({"at": now_jst().isoformat(timespec="seconds"), "kind": kind,
+                            "race_id": race_id, "detail": detail}, ensure_ascii=False) + "\n")
+
+
+def guard(fn, *a, **k):
+    """netkeiba へのアクセス。拒否されたら AccessDenied"""
+    try:
+        return fn(*a, **k)
+    except requests.HTTPError as ex:
+        code = ex.response.status_code if ex.response is not None else 0
+        if code in (403, 429, 503):
+            raise AccessDenied(f"HTTP {code}")
+        raise
+
+
+def out_of_time() -> bool:
+    return time.time() - _started > TIME_BUDGET_SEC
+
+
+# ---------------------------------------------------------------- RaceInfo の保存・復元
+def race_to_dict(info: RaceInfo) -> dict:
+    return asdict(info)
+
+
+def dict_to_race(d: dict) -> RaceInfo:
+    horses = []
+    for h in d.get("horses", []):
+        past = [PastRace(**p) for p in h.get("past", [])]
+        hh = Horse(**{k: v for k, v in h.items() if k != "past"})
+        hh.past = past
+        horses.append(hh)
+    info = RaceInfo(**{k: v for k, v in d.items() if k != "horses"})
+    info.horses = horses
+    return info
+
+
+def check_entries(date: str, info: RaceInfo) -> None:
+    rid = info.race_id
+    if len(info.horses) < 2:
+        log_issue(date, "出走馬不足", rid, f"{len(info.horses)}頭")
+    ids = [h.horse_id for h in info.horses]
+    if len(ids) != len(set(ids)):
+        log_issue(date, "馬ID重複", rid, "")
+    nums = [h.umaban for h in info.horses if h.umaban]
+    if len(nums) != len(set(nums)):
+        log_issue(date, "馬番重複", rid, "")
+    if info.field_size and len(info.horses) > info.field_size:
+        log_issue(date, "頭数不一致", rid, f"取得{len(info.horses)} / 表記{info.field_size}")
+    if not rid.startswith(date[:4]):
+        log_issue(date, "レースID不整合", rid, "")
+
+
+# ---------------------------------------------------------------- 出馬表
+def cmd_entries(date: str) -> int:
+    races = guard(scraper.get_race_list, date)
+    stage = "morning" if now_jst().strftime("%Y%m%d") == date else "eve"
+    saved = 0
+    for r in races:
+        if out_of_time():
+            break
+        rid = r["race_id"]
+        p = path("entries", date, f"{rid}_{stage}.json.gz")
+        if os.path.exists(p):
+            continue
+        try:
+            info, _, _ = guard(scraper.get_race, rid, with_combo_odds=False)
+        except AccessDenied:
+            raise
+        except Exception as ex:
+            log_issue(date, "出馬表取得失敗", rid, str(ex)[:200])
+            continue
+        check_entries(date, info)
+        write_json(p, {"meta": {**meta(), "stage": stage, "draw_fixed": scraper.draw_fixed(info)},
+                       "race": race_to_dict(info)}, gz=True)
+        saved += 1
+    return saved
+
+
+def load_entries(date: str, rid: str):
+    for stage in ("morning", "eve"):
+        p = os.path.join(DATA_DIR, "entries", date, f"{rid}_{stage}.json.gz")
+        if os.path.exists(p):
+            return read_json(p)
+    return None
+
+
+# ---------------------------------------------------------------- オッズのスナップショット
+BUCKET_CODE = {"朝": "am", "90分前": "m90", "30分前": "m30", "直前": "m00"}
+
+
+def bucket_of(mtp: float, now: datetime):
+    """発走までの分数 → 記録区分"""
+    if 60 <= mtp <= 120:
+        return "90分前"
+    if 15 <= mtp < 45:
+        return "30分前"
+    if 0 <= mtp < 15:
+        return "直前"
+    if mtp > 150 and now.hour >= 8:
+        return "朝"
+    return None
+
+
+def cmd_odds(date: str) -> int:
+    now = now_jst()
+    races = guard(scraper.get_race_list, date)
+    saved = 0
+    for r in races:
+        if out_of_time() or not r.get("time"):
+            continue
+        rid = r["race_id"]
+        hh, mm = map(int, r["time"].split(":"))
+        post = datetime(int(date[:4]), int(date[4:6]), int(date[6:]), hh, mm, tzinfo=JST)
+        mtp = (post - now).total_seconds() / 60
+        b = bucket_of(mtp, now)
+        if b is None:
+            continue
+        p = path("odds", date, f"{rid}_{BUCKET_CODE[b]}.json.gz")
+        if os.path.exists(p):
+            continue      # 同じ区分は1回だけ（重複保存しない）
+        status, win = guard(scraper.get_odds, rid, 1)
+        if not win:
+            log_issue(date, "オッズ取得失敗", rid, f"{b} status={status}")
+            continue
+        _, trio = guard(scraper.get_odds, rid, 7)
+        tri = {}
+        if b in ("30分前", "直前"):
+            _, tri = guard(scraper.get_odds, rid, 8)
+        fetched = now_jst()
+        snap = {"meta": {**meta(), "bucket": b, "post_time": post.isoformat(timespec="minutes"),
+                         "minutes_to_post": round((post - fetched).total_seconds() / 60, 1), "status": status},
+                "win": win, "trio": trio, "trifecta": tri}
+        if (post - fetched).total_seconds() < 0:
+            log_issue(date, "取得時刻が発走後", rid, b)
+            snap["meta"]["after_post"] = True
+        write_json(p, snap, gz=True)
+        saved += 1
+        try:
+            record_prediction(date, rid, b, snap)
+        except Exception as ex:
+            log_issue(date, "予想記録失敗", rid, f"{b}: {str(ex)[:200]}")
+    return saved
+
+
+def record_prediction(date: str, rid: str, bucket: str, snap: dict) -> None:
+    """そのスナップショット時点のオッズだけを使ってAI予想を記録（未来情報を使わない）"""
+    ent = load_entries(date, rid)
+    if ent is None:
+        info, _, _ = guard(scraper.get_race, rid, with_combo_odds=False)
+    else:
+        info = dict_to_race(ent["race"])
+    if not all(h.umaban for h in info.horses):
+        return
+    win = snap["win"]
+    for h in info.horses:
+        h.odds = win.get(str(h.umaban))
+    info.horses = [h for h in info.horses if h.odds]
+    if len(info.horses) < 3:
+        return
+    out = {"meta": {**meta(), "bucket": bucket, "odds_fetched_at": snap["meta"]["fetched_at"]}, "models": {}}
+    for name, mw in (("A_能力のみ", 0.0), ("B_市場のみ", 1.0), ("C_統合", 0.5)):
+        pred = model.predict(info, snap["trio"], snap["trifecta"], market_weight=mw)
+        out["models"][name] = {
+            "confidence": pred.confidence[:1],
+            "horses": [{"umaban": e.horse.umaban, "horse_id": e.horse.horse_id, "odds": e.horse.odds,
+                        "p_win": round(e.p_win, 5), "p_top3": round(e.p_top3, 5), "mark": e.mark}
+                       for e in pred.evals],
+            "tickets": [{"group": g, "kind": t.kind, "combo": list(t.combo), "prob": round(t.prob, 6),
+                         "odds": t.odds, "odds_estimated": t.odds_estimated, "ev": round(t.ev, 3),
+                         "stake": t.stake, "rank": t.rank}
+                        for g, ts in (("main", pred.main), ("rival", pred.rival),
+                                      ("longshot", pred.longshot), ("trio", pred.trio_value)) for t in ts],
+        }
+    write_json(path("predictions", date, f"{rid}_{BUCKET_CODE[bucket]}.json.gz"), out, gz=True)
+
+
+# ---------------------------------------------------------------- 結果
+def cmd_results(date: str) -> int:
+    races = guard(scraper.get_race_list, date)
+    saved = 0
+    for r in races:
+        if out_of_time():
+            break
+        rid = r["race_id"]
+        p = path("results", date, f"{rid}.json")
+        if os.path.exists(p):
+            continue
+        res = guard(scraper.get_result, rid)
+        if not res:
+            continue      # まだ確定していない
+        if not res["payouts"].get("3連単"):
+            log_issue(date, "払戻欠損", rid, "3連単なし")
+        write_json(p, {"meta": meta(), "result": res})
+        saved += 1
+    return saved
+
+
+# ---------------------------------------------------------------- 過去データの取得（学習用）
+def cmd_backfill(scan_days: int) -> int:
+    state_p = path("state", "backfill.json")
+    state = read_json(state_p) if os.path.exists(state_p) else {}
+    cursor = state.get("cursor") or (now_jst() - timedelta(days=2)).strftime("%Y%m%d")
+    stop_at = os.environ.get("BACKFILL_UNTIL", "20220101")
+    d = datetime.strptime(cursor, "%Y%m%d")
+    saved = 0
+    for _ in range(scan_days):
+        ds = d.strftime("%Y%m%d")
+        if ds < stop_at or out_of_time():
+            break
+        races = guard(scraper.get_race_list, ds)
+        done_all = True
+        for r in races:
+            if out_of_time():
+                done_all = False
+                break
+            rid = r["race_id"]
+            p = path("history", ds, f"{rid}.json.gz")
+            if os.path.exists(p):
+                continue
+            try:
+                info = guard(scraper.get_shutuba_past, rid)
+                res = guard(scraper.get_result, rid)
+            except AccessDenied:
+                raise
+            except Exception as ex:
+                log_issue(ds, "過去データ取得失敗", rid, str(ex)[:200])
+                continue
+            if not res:
+                continue
+            check_entries(ds, info)
+            # 馬柱ページのオッズはレース確定後の最終オッズ → 予想時点の特徴量には使わない印を付ける
+            write_json(p, {"meta": {**meta(), "odds_type": "final_after_race"},
+                           "race": race_to_dict(info), "result": res}, gz=True)
+            saved += 1
+        if not done_all:
+            break
+        d -= timedelta(days=1)
+        state["cursor"] = d.strftime("%Y%m%d")
+        write_json(state_p, state)
+    return saved
+
+
+# ---------------------------------------------------------------- 状態ファイル
+def count(dirname: str, suffix: str = "") -> tuple[int, int, str]:
+    base = os.path.join(DATA_DIR, dirname)
+    n = size = 0
+    last = ""
+    if not os.path.isdir(base):
+        return 0, 0, ""
+    for day in sorted(os.listdir(base)):
+        dp = os.path.join(base, day)
+        if not os.path.isdir(dp):
+            continue
+        for fn in os.listdir(dp):
+            if fn.endswith(suffix):
+                n += 1
+                size += os.path.getsize(os.path.join(dp, fn))
+        last = day
+    return n, size, last
+
+
+def update_status(job: str, ok: bool, message: str) -> None:
+    p = path("status.json")
+    st = read_json(p) if os.path.exists(p) else {"jobs": {}, "errors": []}
+    st["jobs"][job] = {"at": now_jst().isoformat(timespec="seconds"), "ok": ok, "message": message}
+    if not ok:
+        st["errors"] = ([{"at": now_jst().isoformat(timespec="seconds"), "job": job, "message": message}]
+                        + st.get("errors", []))[:20]
+    total = 0
+    for key in ("entries", "odds", "predictions", "results", "history"):
+        n, size, last = count(key)
+        st[key] = {"files": n, "bytes": size, "last_day": last}
+        total += size
+    hb = os.path.join(DATA_DIR, "state", "backfill.json")
+    st["backfill_cursor"] = read_json(hb).get("cursor") if os.path.exists(hb) else None
+    st["total_bytes"] = total
+    st["warning"] = "データ容量が800MBを超えました。古いオッズ履歴の整理を検討してください。" if total > 800e6 else ""
+    st["updated_at"] = now_jst().isoformat(timespec="seconds")
+    write_json(p, st)
+
+
+# ---------------------------------------------------------------- 入口
+def main(argv):
+    job = argv[1] if len(argv) > 1 else "status"
+    arg = argv[2] if len(argv) > 2 else ""
+    today = now_jst().strftime("%Y%m%d")
+    try:
+        if job == "entries":
+            # 引数なし：18時以降なら翌日分、朝なら当日分
+            date = arg or ((now_jst() + timedelta(days=1)).strftime("%Y%m%d") if now_jst().hour >= 12 else today)
+            n = cmd_entries(date)   # 出馬表に含まれる単勝オッズが「前日オッズ」になる
+            msg = f"{date} 出馬表 {n}件"
+        elif job == "odds":
+            n = cmd_odds(arg or today)
+            msg = f"{arg or today} オッズ {n}件"
+        elif job == "results":
+            date = arg or today
+            n = cmd_results(date)
+            msg = f"{date} 結果 {n}件"
+        elif job == "backfill":
+            n = cmd_backfill(int(arg or os.environ.get("BACKFILL_SCAN_DAYS", "14")))
+            msg = f"過去データ {n}レース"
+        else:
+            msg = "状態更新"
+        update_status(job, True, msg)
+        print(msg)
+    except AccessDenied as ex:
+        update_status(job, False, f"netkeibaにアクセスを拒否されたため停止しました（{ex}）")
+        print("access denied; stopped")
+    except Exception as ex:
+        update_status(job, False, f"{type(ex).__name__}: {str(ex)[:200]}")
+        traceback.print_exc()
+        sys.exit(1)
+
+
+if __name__ == "__main__":
+    main(sys.argv)

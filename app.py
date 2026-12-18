@@ -12,6 +12,10 @@ import scraper
 import model
 import backtest
 
+# 自動収集データの置き場所（GitHub の data ブランチ）
+DATA_REPO = "tmrr20100128-oss/keiba-ai"
+DATA_RAW = f"https://raw.githubusercontent.com/{DATA_REPO}/data"
+
 st.set_page_config(page_title="競馬AI予想", page_icon="🏇", layout="wide")
 
 st.markdown("""
@@ -183,6 +187,58 @@ def show_record_page(budget, mw):
         st.rerun()
 
 
+@st.cache_data(ttl=120, show_spinner=False)
+def load_status():
+    import requests
+    r = requests.get(f"{DATA_RAW}/status.json", timeout=15)
+    if r.status_code != 200:
+        return None
+    return r.json()
+
+
+def show_status_page():
+    st.subheader("🛠 システム状態")
+    st.caption("GitHub Actions が自動で集めているデータの状況です（2分ごとに更新）。")
+    try:
+        s = load_status()
+    except Exception as ex:
+        s = None
+        st.error(f"状態ファイルを読めませんでした：{ex}")
+    if not s:
+        st.info("まだ自動収集が一度も動いていません。GitHub の Actions で「collect」を手動実行してください。")
+        return
+    if s.get("warning"):
+        st.warning(s["warning"])
+    names = {"entries": "出馬表", "odds": "オッズ", "results": "結果", "backfill": "過去データ", "status": "状態更新"}
+    rows = [{"処理": names.get(k, k), "最終実行": v["at"].replace("T", " ")[:16],
+             "結果": "✅" if v["ok"] else "❌", "内容": v["message"]} for k, v in s.get("jobs", {}).items()]
+    st.markdown("**最近の処理**")
+    st.dataframe(pd.DataFrame(rows), hide_index=True, use_container_width=True)
+
+    def mb(b):
+        return f"{b / 1e6:.1f}MB"
+    st.markdown("**蓄積データ**")
+    data_rows = []
+    for k, label in [("history", "過去レース（学習用）"), ("entries", "出馬表"), ("odds", "オッズ記録"),
+                     ("predictions", "予想記録"), ("results", "結果")]:
+        v = s.get(k, {})
+        data_rows.append({"種類": label, "件数": v.get("files", 0), "容量": mb(v.get("bytes", 0)),
+                          "最新日": v.get("last_day", "")})
+    st.dataframe(pd.DataFrame(data_rows), hide_index=True, use_container_width=True)
+    c1, c2 = st.columns(2)
+    c1.metric("合計容量", mb(s.get("total_bytes", 0)))
+    cur = s.get("backfill_cursor")
+    c2.metric("過去データ取得位置", f"{cur[:4]}/{cur[4:6]}/{cur[6:]}" if cur else "-")
+    hist = s.get("history", {}).get("files", 0)
+    need = 3000
+    st.progress(min(hist / need, 1.0), text=f"機械学習の試験開始まで：{hist:,} / {need:,} レース")
+    st.markdown("**モデル**：現行モデル（ルールベース＋市場ブレンド）で運用中。機械学習はデータが貯まってから試験を始めます。")
+    if s.get("errors"):
+        with st.expander(f"⚠️ エラー履歴（{len(s['errors'])}件）"):
+            st.dataframe(pd.DataFrame(s["errors"]), hide_index=True, use_container_width=True)
+    st.caption(f"最終更新：{s.get('updated_at', '')[:16].replace('T', ' ')}")
+
+
 # ---------------------------------------------------------------- 画面
 st.title("🏇 競馬AI予想ツール")
 st.caption("netkeiba のデータを自動取得して、AIが印・三連単/三連複の買い目を出します（JRA中央競馬）")
@@ -195,9 +251,12 @@ with st.expander("⚙️ 設定（そのままでOK）"):
                          help="これより当たりにくい組み合わせは候補から外します") / 100
 
 
-page = st.radio("メニュー", ["🔮 予想", "📈 成績"], horizontal=True, label_visibility="collapsed")
+page = st.radio("メニュー", ["🔮 予想", "📈 成績", "🛠 状態"], horizontal=True, label_visibility="collapsed")
 if page == "📈 成績":
     show_record_page(int(budget), mw)
+    st.stop()
+if page == "🛠 状態":
+    show_status_page()
     st.stop()
 
 c1, c2 = st.columns([1, 2])
