@@ -13,7 +13,9 @@ import scraper
 import model
 
 RECORD_FILE = os.path.join(os.path.dirname(os.path.abspath(__file__)), "records.json")
-GROUPS = [("main", "本線"), ("rival", "対抗"), ("longshot", "穴"), ("trio", "三連複")]
+# 買い目の種類（フォーメーション単位）
+GROUPS = [("fuku", "◎の複勝"), ("main", "三連単 本線"), ("rival", "三連単 対抗"),
+          ("trio", "三連複 本線"), ("ana", "三連複 穴")]
 
 
 # ---------------------------------------------------------------- 的中判定
@@ -35,23 +37,20 @@ def ticket_payout(t, result) -> int:
     return 0
 
 
-def evaluate(pred, result, date_str: str) -> dict:
-    """1レース分の成績"""
+def evaluate(pred, result, date_str: str, budget: int = 3000) -> dict:
+    """1レース分の成績（画面に出しているフォーメーションどおりに買った場合）"""
     info = pred.info
     rec = {
         "race_id": info.race_id, "date": date_str, "venue": info.venue, "race_no": info.race_no,
         "name": info.name, "conf": pred.confidence[:1], "spent": 0, "ret": 0, "hit": False,
     }
-    for key, _ in GROUPS:
-        ts = {"main": pred.main, "rival": pred.rival, "longshot": pred.longshot, "trio": pred.trio_value}[key]
-        spent = sum(t.stake for t in ts)
-        ret = sum(ticket_payout(t, result) * t.stake // 100 for t in ts if t.stake and ticket_hit(t, result))
-        hit = any(t.stake and ticket_hit(t, result) for t in ts)
-        rec[f"{key}_spent"], rec[f"{key}_ret"], rec[f"{key}_hit"] = spent, ret, hit
-        rec["spent"] += spent
+    forms = model.build_formations(pred, {}, {}, budget)
+    for f in forms:
+        hit, ret = model.formation_hit(f, result)
+        rec[f"{f.key}_spent"], rec[f"{f.key}_ret"], rec[f"{f.key}_hit"] = f.total, ret, hit
+        rec["spent"] += f.total
         rec["ret"] += ret
         rec["hit"] = rec["hit"] or hit
-    # ◎の成績
     order = {o["umaban"]: o["rank"] for o in result["order"]}
     hon = max(pred.evals, key=lambda e: e.p_win)
     rec["honmei_rank"] = order.get(hon.horse.umaban, "-")
@@ -110,7 +109,7 @@ def run_day(date_str: str, venues: Optional[list] = None, budget: int = 3000, mw
             if not result or len(info.horses) < 3:
                 continue
             pred = model.predict(info, trio, tri, market_weight=mw, budget=budget)
-            rec = evaluate(pred, result, date_str)
+            rec = evaluate(pred, result, date_str, budget)
             save_record(rec)
             out.append(rec)
         except Exception:

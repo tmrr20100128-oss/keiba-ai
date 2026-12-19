@@ -83,6 +83,23 @@ details.dt summary {cursor:pointer; opacity:.7;}
 .sec {font-weight:800; font-size:1rem; margin:14px 0 2px;}
 .conf {font-weight:900; font-size:1.05rem; padding:2px 10px; border-radius:8px; color:#fff;}
 .conf-S {background:linear-gradient(135deg,#f5b700,#d48800);} .conf-A {background:#3b82f6;} .conf-B {background:#9ca3af;}
+/* フォーメーション */
+.fm {border:1px solid rgba(127,127,127,.22); border-radius:14px; padding:10px 12px; margin:10px 0;}
+.fm.hit {border:2px solid #16a34a; background:rgba(22,163,74,.08);}
+.fm-hd {display:flex; align-items:center; gap:8px;}
+.fm-tt {font-weight:800; font-size:.98rem; flex:1;}
+.fm-tt small {font-weight:600; opacity:.65; font-size:.72rem; display:block;}
+.fm-amt {text-align:right; font-weight:800; white-space:nowrap; font-size:.95rem;}
+.fm-amt small {display:block; font-weight:600; opacity:.65; font-size:.7rem;}
+.fm-row {display:flex; gap:8px; align-items:center; padding:6px 0; border-top:1px dashed rgba(127,127,127,.3);}
+.fm-lb {width:46px; flex-shrink:0; font-size:.74rem; font-weight:700; opacity:.7;}
+.fm-cell {display:flex; flex-wrap:wrap; gap:6px;}
+.fm-h {display:inline-flex; align-items:center; gap:2px;}
+.fm-h .mk {width:18px; height:18px; font-size:.7rem;}
+.fm-meta {font-size:.76rem; opacity:.85; margin-top:6px;}
+.reco {display:flex; gap:10px; align-items:center;}
+.reco-no {font-size:1.3rem; font-weight:900; width:26px; text-align:center; opacity:.6;}
+.stars {color:#f5a700; letter-spacing:1px;}
 /* レース一覧のボタンを左寄せ */
 div.stButton > button {justify-content:flex-start; text-align:left; border-radius:12px;}
 div.stButton > button p {text-align:left;}
@@ -300,6 +317,97 @@ def show_status_page():
     st.caption(f"最終更新：{s.get('updated_at', '')[:16].replace('T', ' ')}")
 
 
+@st.cache_data(ttl=600, show_spinner=False)
+def analyze_day(date_str, mw, budget, only_future, _progress=None):
+    """その日のレースをまとめて予想し、当たりやすさの指標を集める"""
+    d = dt.datetime.strptime(date_str, "%Y%m%d").date()
+    races = scraper.get_race_list(date_str)
+    targets = [r for r in races if not only_future or race_state(r, d) == "future"]
+    out = []
+    for i, r in enumerate(targets):
+        if _progress:
+            _progress(i / max(len(targets), 1), f'{r["venue"]}{r["race_no"]}R {r["name"]}')
+        try:
+            info, trio, tri = scraper.get_race(r["race_id"], with_combo_odds=False)   # 速さ優先（三連系オッズは推定）
+            if len(info.horses) < 3:
+                continue
+            pred = model.predict(info, trio, tri, market_weight=mw, budget=budget)
+            forms = model.build_formations(pred, trio, tri, budget)
+            hon = max(pred.evals, key=lambda e: e.p_win)
+            best = max((f for f in forms if f.kind != "複勝"), key=lambda f: f.prob * min(f.ev, 1.3))
+            out.append({
+                "race_id": r["race_id"], "time": r["time"], "venue": r["venue"], "race_no": r["race_no"],
+                "name": r["name"], "course": r["course"], "heads": len(info.horses), "grade": info.grade,
+                "conf": pred.confidence[:1], "drawn": scraper.draw_fixed(info),
+                "hon_no": hon.horse.umaban, "hon_waku": hon.horse.waku or waku_from_umaban(hon.horse.umaban, len(info.horses)),
+                "hon_name": hon.horse.name, "hon_top3": hon.p_top3, "hon_win": hon.p_win, "hon_odds": hon.horse.odds,
+                "best": f"{best.kind}フォーメーション {best.title}", "best_prob": best.prob, "best_ev": best.ev,
+                "best_points": best.points, "best_rank": best.rank,
+            })
+        except Exception:
+            continue
+    if _progress:
+        _progress(1.0, "完了")
+    return out
+
+
+def _open_race(rid, d):
+    st.session_state["rid"] = rid
+    st.session_state["pred_date"] = d
+    st.session_state["page"] = "🔮 予想"
+
+
+def show_recommend_page(budget, mw):
+    st.subheader("⭐ 今日のおすすめ")
+    st.caption("その日の全レースをAIがまとめて分析し、◎（本命）が3着以内に来る確率が高い＝当たりやすいレース順に並べます。")
+    d = st.date_input("日付", value=default_date(), key="reco_date")
+    ds = d.strftime("%Y%m%d")
+    only_future = d == dt.datetime.now(JST).date()
+    key = f"reco_{ds}_{mw}_{budget}"
+    if st.button("🔍 全レースを分析する（2〜3分）", type="primary", use_container_width=True) or key in st.session_state:
+        if key not in st.session_state:
+            bar_ = st.progress(0.0, text="準備中…")
+            try:
+                st.session_state[key] = analyze_day(ds, mw, budget, only_future,
+                                                    _progress=lambda p, t: bar_.progress(min(p, 1.0), text=f"分析中：{t}"))
+            except Exception as ex:
+                st.error(f"分析できませんでした：{ex}")
+                return
+            bar_.empty()
+        rows = st.session_state[key]
+    else:
+        st.info("ボタンを押すと分析を始めます。今日の場合は、まだ発走していないレースだけを分析します。")
+        return
+    if not rows:
+        st.warning("分析できるレースがありませんでした（全レース発走済み、または出馬表の発表前）。")
+        return
+
+    rows = sorted(rows, key=lambda x: -x["hon_top3"])
+    st.caption(f"{len(rows)}レースを分析しました。おすすめ度 ★★★＝◎の3着内率60%以上 ／ ★★＝50%以上 ／ ★＝それ未満")
+    for i, x in enumerate(rows[:12], 1):
+        stars = "★★★" if x["hon_top3"] >= 0.6 else ("★★" if x["hon_top3"] >= 0.5 else "★")
+        if x["hon_top3"] >= 0.5 and (x["hon_odds"] or 0) >= 1.5:
+            reco = f'<b>初心者向け：◎ {x["hon_no"]}番の複勝</b>（3着以内に来る確率 {x["hon_top3"] * 100:.0f}%）'
+        else:
+            reco = (f'<b>{esc(x["best"])}</b>（{x["best_points"]}点・的中率 {x["best_prob"] * 100:.0f}%）')
+        html_block(f"""<div class="kc"><div class="reco"><span class="reco-no">{i}</span>
+<div style="flex:1;min-width:0"><div class="kc-hd"><b>{esc(x["time"])}</b><b>{esc(x["venue"])}{x["race_no"]}R</b>
+<span>{esc(x["name"])}</span>{grade_badge(x["grade"])}<span class="conf conf-{x["conf"]}" style="font-size:.75rem;padding:1px 7px">{x["conf"]}</span></div>
+<div class="small">{esc(x["course"])}・{x["heads"]}頭</div>
+<div class="kc-hd" style="margin-top:6px">{mk("◎")}{ub(x["hon_no"], x["hon_waku"], small=True, tmp=not x["drawn"])}
+<b>{esc(x["hon_name"])}</b><span class="small">{esc(x["hon_odds"] or "-")}倍</span></div>
+<div class="bars" style="grid-template-columns:1fr"><div>3着以内 <b>{x["hon_top3"] * 100:.0f}%</b> <span class="stars">{stars}</span>
+{bar(x["hon_top3"], "#1f6fd1")}</div></div>
+<div style="font-size:.8rem;margin-top:6px">おすすめ：{reco}</div></div></div></div>""")
+        st.button("このレースを見る →", key=f"go{x['race_id']}", on_click=_open_race, args=(x["race_id"], d),
+                  use_container_width=True)
+    st.caption("※AIの精度はまだ実データで検証中です。結果を保証するものではありません。少額で楽しんでください。")
+    if st.button("🔄 分析し直す（オッズが変わったとき）"):
+        st.session_state.pop(key, None)
+        analyze_day.clear()
+        st.rerun()
+
+
 # ---------------------------------------------------------------- 見た目の部品
 JST = dt.timezone(dt.timedelta(hours=9))
 # JRA の枠色（背景, 文字, 枠線）
@@ -381,7 +489,11 @@ with st.expander("⚙️ 設定（そのままでOK）"):
     min_trio = st.slider("三連複の最低的中率（%）", 0.3, 5.0, 1.0, 0.1,
                          help="これより当たりにくい組み合わせは候補から外します") / 100
 
-page = st.radio("メニュー", ["🔮 予想", "📈 成績", "🛠 状態"], horizontal=True, label_visibility="collapsed")
+page = st.radio("メニュー", ["🔮 予想", "⭐ おすすめ", "📈 成績", "🛠 状態"], horizontal=True,
+                label_visibility="collapsed", key="page")
+if page == "⭐ おすすめ":
+    show_recommend_page(int(budget), mw)
+    st.stop()
 if page == "📈 成績":
     show_record_page(int(budget), mw)
     st.stop()
@@ -389,7 +501,9 @@ if page == "🛠 状態":
     show_status_page()
     st.stop()
 
-date = st.date_input("開催日", value=default_date())
+if "pred_date" not in st.session_state:
+    st.session_state["pred_date"] = default_date()
+date = st.date_input("開催日", key="pred_date")
 date_str = date.strftime("%Y%m%d")
 try:
     with st.spinner("レース一覧を取得中…"):
@@ -457,9 +571,10 @@ evs = sorted(pred.evals, key=lambda e: -e.p_win)
 result = load_result(race_id) if date <= dt.datetime.now(JST).date() else None
 rank_of = {o["umaban"]: o["rank"] for o in result["order"]} if result else {}
 if result:
-    backtest.save_record(backtest.evaluate(pred, result, date_str))
+    backtest.save_record(backtest.evaluate(pred, result, date_str, int(budget)))
 
 n_horses = len(info.horses)
+forms = model.build_formations(pred, trio_odds, tri_odds, int(budget))
 drawn = scraper.draw_fixed(info)
 waku_of = {e.horse.umaban: (e.horse.waku or waku_from_umaban(e.horse.umaban, n_horses)) for e in pred.evals}
 mark_of = {e.horse.umaban: e.mark for e in pred.evals}
@@ -509,11 +624,10 @@ if result:
             sep = '<span class="ar">-</span>' if k == "3連複" else '<span class="ar">→</span>'
             pays.append(f'<div class="kc-hd" style="margin:3px 0"><span class="chip">{k}</span>'
                         f'<span class="tk-combo">{sep.join(num(x) for x in c)}</span><b>{yen:,}円</b></div>')
-    all_t = pred.main + pred.rival + pred.longshot + pred.trio_value
-    spent = sum(t.stake for t in all_t)
-    ret = sum(payout_of(t, result) * t.stake // 100 for t in all_t if is_hit(t, result))
-    hits = [t for t in all_t if is_hit(t, result)]
-    verdict = (f"🎯 {len(hits)}点的中！ 投資 {spent:,}円 → 払戻 {ret:,}円（回収率 {ret / spent * 100:.0f}%）"
+    spent = sum(f.total for f in forms)
+    ret = sum(model.formation_hit(f, result)[1] for f in forms)
+    hits = [f for f in forms if model.formation_hit(f, result)[0]]
+    verdict = (f"🎯 {len(hits)}種類的中！ 投資 {spent:,}円 → 払戻 {ret:,}円（回収率 {ret / spent * 100:.0f}%）"
                if hits else f"❌ 不的中（投資 {spent:,}円）")
     html_block(f"""<div class="kc"><div class="sec" style="margin-top:0">🏁 レース結果</div>{rows}
 <div style="margin-top:8px">{''.join(pays)}</div><div style="margin-top:8px;font-weight:800">{verdict}</div>
@@ -569,32 +683,72 @@ with tab1:
 
 # ---------------------------------------------------------------- 買い目
 with tab2:
-    def ticket_html(t, sep):
-        hit = result is not None and is_hit(t, result)
-        arrow = f'<span class="ar">{sep}</span>'
-        odds_s = f'{t.odds:,.1f}{"*" if t.odds_estimated else ""}' if t.odds else "-"
-        right = f'{t.stake:,}円' if t.stake else '<span class="small">押さえ</span>'
-        if hit and t.stake:
-            right = f'🎯 {payout_of(t, result) * t.stake // 100:,}円'
-        return (f'<div class="tk{" hit" if hit else ""}"><span class="rk rk-{t.rank}">{t.rank}</span>'
-                f'<span class="tk-combo">{arrow.join(num(x) for x in t.combo)}</span>'
-                f'<div class="tk-m">的中率 {t.prob * 100:.2f}% ・ オッズ {odds_s}<br>期待値 <b>{t.ev:.2f}</b>'
-                f'{" ✨" if t.ev >= 1.2 else ""}</div><div class="tk-r">{right}</div></div>')
+    COL_LABEL = {"三連単": ["1着", "2着", "3着"], "三連複": ["1頭目", "2頭目", "3頭目"], "複勝": ["馬番"]}
 
-    def section(title, note, tickets, sep):
-        html_block(f'<div class="sec">{title}</div><div class="small">{note}</div>'
-                   + "".join(ticket_html(t, sep) for t in tickets))
+    def horse_chip(u):
+        return f'<span class="fm-h">{num(u)}{mk(mark_of.get(u)) if mark_of.get(u) else ""}</span>'
 
-    section("① 本線（三連単）", "◎が1着の本命シナリオ", pred.main, "→")
-    section("② 対抗（三連単）", "○が勝つシナリオ。◎が負けたときの保険", pred.rival, "→")
-    ana = next((e for e in pred.evals if e.mark == "☆"), None)
-    section("③ 穴（三連単）", f"☆{ana.horse.umaban} {esc(ana.horse.name)}（{ana.horse.odds}倍）が上位に来る高配当シナリオ" if ana else "",
-            pred.longshot, "→")
-    section("④ 期待値の高い三連複", "3頭が3着以内なら着順は問わない。期待値1.0超え＝理論上プラス", pred.trio_value, "-")
-    total = sum(t.stake for t in pred.main + pred.rival + pred.longshot + pred.trio_value)
-    html_block(f'<div class="kc" style="text-align:center;font-weight:800">推奨金額の合計 {total:,}円'
+    def form_html(f):
+        hit, pay = model.formation_hit(f, result) if result else (False, 0)
+        rows = "".join(f'<div class="fm-row"><span class="fm-lb">{lb}</span>'
+                       f'<span class="fm-cell">{"".join(horse_chip(u) for u in col)}</span></div>'
+                       for lb, col in zip(COL_LABEL[f.kind], f.cols))
+        if f.kind == "複勝":
+            title = f'{f.title}<small>{esc(f.note)}</small>'
+            amt = f'{f.total:,}円'
+            meta = f'3着以内に来る確率 <b>{f.prob * 100:.0f}%</b> ・ 配当は購入画面で確認'
+            inner = ""
+        else:
+            title = f'{f.kind}フォーメーション　{f.title}<small>{esc(f.note)}</small>'
+            amt = f'{f.total:,}円<small>{f.points}点 × {f.per:,}円</small>'
+            star = "*" if f.odds_estimated else ""
+            meta = (f'的中率 <b>{f.prob * 100:.1f}%</b> ・ 期待値 <b>{f.ev:.2f}</b>{" ✨" if f.ev >= 1.2 else ""}'
+                    f' ・ 配当目安 {f.odds_lo:,.0f}〜{f.odds_hi:,.0f}倍{star}')
+            sep = '<span class="ar">→</span>' if f.kind == "三連単" else '<span class="ar">-</span>'
+            inner = "".join(f'<div class="tk-combo" style="margin:3px 0">{sep.join(num(x) for x in c)}</div>'
+                            for c in f.combos)
+            inner = f'<details class="dt"><summary>買い目の内訳（{f.points}点）</summary>{inner}</details>'
+        if hit:
+            amt = f'🎯 {pay:,}円<small>的中！</small>'
+        return (f'<div class="fm{" hit" if hit else ""}"><div class="fm-hd"><span class="rk rk-{f.rank}">{f.rank}</span>'
+                f'<div class="fm-tt">{title}</div><div class="fm-amt">{amt}</div></div>{rows}'
+                f'<div class="fm-meta">{meta}</div>{inner}</div>')
+
+    html_block("".join(form_html(f) for f in forms))
+    total = sum(f.total for f in forms)
+    html_block(f'<div class="kc" style="text-align:center;font-weight:800">合計 {total:,}円'
                f'<span class="small">（予算 {int(budget):,}円）</span></div>')
-    st.caption("自信度：S＝特におすすめ ／ A＝おすすめ ／ B＝押さえ ・ ✨＝期待値1.2以上 ・ ＊＝発売前の推定オッズ。結果を保証するものではありません。")
+    st.caption("フォーメーション：各列から1頭ずつ選んだ組み合わせを全部買う方法。馬券の購入画面で「フォーメーション」を選び、"
+               "表の馬番をそのまま入れればOK。自信度 S＝特におすすめ／A＝おすすめ／B＝押さえ。＊＝発売前の推定オッズ。")
+
+    with st.expander("個別の買い目（上級者向け）"):
+        def ticket_html(t, sep):
+            hit = result is not None and is_hit(t, result)
+            arrow = f'<span class="ar">{sep}</span>'
+            odds_s = f'{t.odds:,.1f}{"*" if t.odds_estimated else ""}' if t.odds else "-"
+            right = f'{t.stake:,}円' if t.stake else '<span class="small">押さえ</span>'
+            if hit and t.stake:
+                right = f'🎯 {payout_of(t, result) * t.stake // 100:,}円'
+            return (f'<div class="tk{" hit" if hit else ""}"><span class="rk rk-{t.rank}">{t.rank}</span>'
+                    f'<span class="tk-combo">{arrow.join(num(x) for x in t.combo)}</span>'
+                    f'<div class="tk-m">的中率 {t.prob * 100:.2f}% ・ オッズ {odds_s}<br>期待値 <b>{t.ev:.2f}</b>'
+                    f'{" ✨" if t.ev >= 1.2 else ""}</div><div class="tk-r">{right}</div></div>')
+
+        def section(title, note, tickets, sep):
+            html_block(f'<div class="sec">{title}</div><div class="small">{note}</div>'
+                       + "".join(ticket_html(t, sep) for t in tickets))
+
+        section("① 本線（三連単）", "◎が1着の本命シナリオ", pred.main, "→")
+        section("② 対抗（三連単）", "○が勝つシナリオ。◎が負けたときの保険", pred.rival, "→")
+        ana = next((e for e in pred.evals if e.mark == "☆"), None)
+        section("③ 穴（三連単）", f"☆{ana.horse.umaban} {esc(ana.horse.name)}（{ana.horse.odds}倍）が上位に来る高配当シナリオ" if ana else "",
+                pred.longshot, "→")
+        section("④ 期待値の高い三連複", "3頭が3着以内なら着順は問わない。期待値1.0超え＝理論上プラス", pred.trio_value, "-")
+        total = sum(t.stake for t in pred.main + pred.rival + pred.longshot + pred.trio_value)
+        html_block(f'<div class="kc" style="text-align:center;font-weight:800">推奨金額の合計 {total:,}円'
+                   f'<span class="small">（予算 {int(budget):,}円）</span></div>')
+        st.caption("自信度：S＝特におすすめ ／ A＝おすすめ ／ B＝押さえ ・ ✨＝期待値1.2以上 ・ ＊＝発売前の推定オッズ。結果を保証するものではありません。")
+
 
 # ---------------------------------------------------------------- 分析
 with tab3:

@@ -559,3 +559,127 @@ def predict(info: RaceInfo, trio_odds: dict, tri_odds: dict, market_weight: floa
                 e.comments.append("前走は僅差の好走")
 
     return Prediction(info, evals, pace, pc, main, rival, ana_t, trio_t, conf, summary)
+
+
+# ---------------------------------------------------------------- フォーメーション
+@dataclass
+class Formation:
+    key: str                  # main / rival / trio / ana / fuku
+    title: str
+    kind: str                 # 三連単 / 三連複 / 複勝
+    cols: list                # 各列の馬番リスト
+    combos: list              # 実際の買い目（馬番のタプル）
+    prob: float               # どれか1点でも当たる確率
+    ev: float                 # 1点あたりの平均期待値
+    odds_lo: Optional[float]
+    odds_hi: Optional[float]
+    odds_estimated: bool
+    per: int = 100            # 1点あたりの金額
+    rank: str = "B"
+    note: str = ""
+
+    @property
+    def points(self) -> int:
+        return len(self.combos)
+
+    @property
+    def total(self) -> int:
+        return self.per * self.points
+
+
+def build_formations(pred: "Prediction", trio_odds: dict, tri_odds: dict, budget: int = 3000) -> list:
+    """AIの印からフォーメーション馬券を組み立てる（1点ずつ同じ金額で買う形）"""
+    evals = pred.evals
+    by_mark = {}
+    for e in evals:
+        by_mark.setdefault(e.mark, []).append(e)
+    order = sorted(evals, key=lambda e: -e.p_win)
+    hon = (by_mark.get("◎") or order[:1])[0].horse.umaban
+    tai = (by_mark.get("○") or order[1:2])[0].horse.umaban
+    tan = (by_mark.get("▲") or order[2:3])[0].horse.umaban
+    ren = [e.horse.umaban for e in by_mark.get("△", [])][:2]
+    ana = [e.horse.umaban for e in by_mark.get("☆", [])][:1]
+
+    idx = {e.horse.umaban: i for i, e in enumerate(evals)}
+    p = [e.p_win for e in evals]
+    pm = [e.p_market for e in evals]
+    tri, tri_m = trifecta_probs(p), trifecta_probs(pm)
+    trio, trio_m = trio_from_tri(tri), trio_from_tri(tri_m)
+
+    def make(key, title, kind, cols, note=""):
+        combos = []
+        seen = set()
+        for a in cols[0]:
+            for b in cols[1]:
+                for c in cols[2]:
+                    if len({a, b, c}) < 3:
+                        continue
+                    t = (a, b, c) if kind == "三連単" else tuple(sorted((a, b, c)))
+                    if t not in seen:
+                        seen.add(t)
+                        combos.append(t)
+        if not combos:
+            return None
+        probs, odds, est = [], [], False
+        for t in combos:
+            ix = tuple(idx[x] for x in t)
+            if kind == "三連単":
+                pr = tri.get(ix, 0)
+                o = tri_odds.get(_key(t))
+                if o is None:
+                    o, est = TAKEOUT["trifecta"] / max(tri_m.get(ix, 1e-7), 1e-7), True
+            else:
+                sk = tuple(sorted(ix))
+                pr = trio.get(sk, 0)
+                o = trio_odds.get(_key(t))
+                if o is None:
+                    o, est = TAKEOUT["trio"] / max(trio_m.get(sk, 1e-7), 1e-7), True
+            probs.append(pr)
+            odds.append(o)
+        prob = sum(probs)
+        ev = sum(pr * o for pr, o in zip(probs, odds)) / len(combos)
+        return Formation(key, title, kind, [list(c) for c in cols], combos, prob, ev,
+                         round(min(odds), 1), round(max(odds), 1), est, note=note)
+
+    forms = []
+    third = [tai, tan] + ren
+    forms.append(make("main", "本線", "三連単", [[hon], [tai, tan], third], "◎が1着、○▲が2着の本命シナリオ"))
+    forms.append(make("rival", "対抗", "三連単", [[tai], [hon, tan], [hon, tan] + ren], "○が勝つシナリオ。◎が負けたときの保険"))
+    forms.append(make("trio", "本線", "三連複", [[hon], [tai, tan], [tai, tan] + ren + ana],
+                      "◎が3着以内なら当たりやすい形（着順は関係なし）"))
+    if ana:
+        forms.append(make("ana", "穴", "三連複", [ana, [hon, tai], [hon, tai, tan] + ren],
+                          "☆の人気薄が3着以内に来る高配当シナリオ"))
+    forms = [f for f in forms if f]
+
+    # 予算配分（本線40%・対抗20%・三連複30%・穴10%）
+    share = {"main": 0.4, "rival": 0.2, "trio": 0.3, "ana": 0.1}
+    for f in forms:
+        f.per = max(100, int(budget * share.get(f.key, 0.1) / f.points) // 100 * 100)
+        score = 0.6 * min(f.prob / 0.3, 1.0) + 0.4 * min(f.ev / 1.3, 1.0)
+        f.rank = "S" if score >= 0.7 else ("A" if score >= 0.45 else "B")
+
+    # 初心者向け：◎の複勝
+    e_hon = next(e for e in evals if e.horse.umaban == hon)
+    fuku = Formation("fuku", "◎の複勝", "複勝", [[hon]], [(hon,)], e_hon.p_top3, 0.0, None, None, True,
+                     per=100, note="選んだ1頭が3着以内なら当たり。はじめての人向け")
+    fuku.rank = "S" if e_hon.p_top3 >= 0.6 else ("A" if e_hon.p_top3 >= 0.45 else "B")
+    return [fuku] + forms
+
+
+def formation_hit(f: Formation, result: dict):
+    """(当たったか, 払戻金額)"""
+    if not result:
+        return False, 0
+    pay = result.get("payouts", {})
+    if f.kind == "複勝":
+        for c, yen in pay.get("複勝", []):
+            if c and c[0] == f.combos[0][0]:
+                return True, yen * f.per // 100
+        return False, 0
+    key = "3連単" if f.kind == "三連単" else "3連複"
+    for c, yen in pay.get(key, []):
+        t = tuple(c) if f.kind == "三連単" else tuple(sorted(c))
+        if t in f.combos:
+            return True, yen * f.per // 100
+    return False, 0
