@@ -2,8 +2,8 @@ name: collect
 
 on:
   schedule:
-    - cron: "*/10 23 * * 5,6,0"
-    - cron: "*/10 0-7 * * 6,0,1"
+    - cron: "0 23 * * 5,6,0"
+    - cron: "50 3 * * 6,0,1"
     - cron: "5 9 * * 5,6,0"
     - cron: "40 22 * * 5,6,0"
     - cron: "45 8,11 * * 6,0,1"
@@ -11,7 +11,7 @@ on:
   workflow_dispatch:
     inputs:
       job:
-        description: "entries / odds / results / backfill / status"
+        description: "loop / entries / odds / results / backfill / status"
         default: "status"
       arg:
         description: "date YYYYMMDD or backfill days"
@@ -27,7 +27,7 @@ concurrency:
 jobs:
   run:
     runs-on: ubuntu-latest
-    timeout-minutes: 55
+    timeout-minutes: 340
     steps:
       - uses: actions/checkout@v4
 
@@ -54,22 +54,47 @@ jobs:
       - name: pick job
         id: pick
         run: |
+          END=""
           case "${{ github.event.schedule }}" in
-            "*/10 23 * * 5,6,0"|"*/10 0-7 * * 6,0,1") J=odds ;;
+            "0 23 * * 5,6,0") J=loop; END=1330 ;;
+            "50 3 * * 6,0,1") J=loop; END=1710 ;;
             "5 9 * * 5,6,0"|"40 22 * * 5,6,0") J=entries ;;
             "45 8,11 * * 6,0,1") J=results ;;
             "20 17 * * *") J=backfill ;;
-            *) J="${{ github.event.inputs.job }}" ;;
+            *) J="${{ github.event.inputs.job }}"; END=1710 ;;
           esac
           echo "job=${J:-status}" >> "$GITHUB_OUTPUT"
+          echo "end=$END" >> "$GITHUB_OUTPUT"
 
-      - name: run
+      - name: run once
+        if: steps.pick.outputs.job != 'loop'
         env:
           DATA_DIR: data
           TIME_BUDGET_SEC: "2400"
           BACKFILL_SCAN_DAYS: "14"
           BACKFILL_UNTIL: "20220101"
         run: python collector.py ${{ steps.pick.outputs.job }} ${{ github.event.inputs.arg }}
+
+      - name: run loop (race day)
+        if: steps.pick.outputs.job == 'loop'
+        env:
+          DATA_DIR: data
+          TIME_BUDGET_SEC: "600"
+        run: |
+          python collector.py hasraces || { echo "no races today"; exit 0; }
+          END=${{ steps.pick.outputs.end }}
+          while [ "$(TZ=Asia/Tokyo date +%H%M)" -lt "$END" ]; do
+            python collector.py odds || true
+            python collector.py results || true
+            cd data
+            git add -A
+            if ! git diff --cached --quiet; then
+              git commit -q -m "data: loop $(TZ=Asia/Tokyo date '+%F %H:%M')"
+              git push -q origin data || { git pull -q --rebase origin data && git push -q origin data; } || true
+            fi
+            cd ..
+            sleep 240
+          done
 
       - name: save
         if: always()
