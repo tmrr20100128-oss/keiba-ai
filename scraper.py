@@ -563,6 +563,8 @@ def get_result(race_id: str) -> Optional[dict]:
     """
     try:
         soup = _soup(f"{BASE}/race/result.html?race_id={race_id}", ttl=120)
+        if not soup.select("tr.HorseList"):
+            return None
     except Exception:
         return None
     order = []
@@ -577,15 +579,24 @@ def get_result(race_id: str) -> Optional[dict]:
         if not um.isdigit():
             continue
         t = [_txt(td) for td in tds]
-        pop = odds = None
+        pop = odds = last3f = None
+        passing = []
+        oi = None
         for i, v in enumerate(t):
             if re.fullmatch(r"\d+\.\d", v) and i > 7 and odds is None:
-                odds = float(v)
+                odds, oi = float(v), i
                 if i > 0 and t[i - 1].isdigit():
                     pop = int(t[i - 1])
+        if oi is not None:
+            for v in t[oi + 1:oi + 4]:
+                if last3f is None and re.fullmatch(r"\d{2}\.\d", v):
+                    last3f = float(v)
+                elif not passing and re.fullmatch(r"\d{1,2}(-\d{1,2})*", v):
+                    passing = [int(x) for x in v.split("-")]
         hid = re.search(r"/horse/(\w+)", a["href"]).group(1)
         order.append({"rank": rank, "umaban": int(um), "waku": int(_txt(tds[1])) if _txt(tds[1]).isdigit() else None,
-                      "horse_id": hid, "name": a.get_text(strip=True), "pop": pop, "odds": odds})
+                      "horse_id": hid, "name": a.get_text(strip=True), "pop": pop, "odds": odds,
+                      "last3f": last3f, "passing": passing})
     if not order or not any(o["rank"] == "1" for o in order):
         return None
 
@@ -606,4 +617,6 @@ def get_result(race_id: str) -> Optional[dict]:
         combos = [tuple(nums[i:i + size]) for i in range(0, len(nums), size)]
         payouts[kind] = list(zip(combos, yens))
     order.sort(key=lambda o: (0, int(o["rank"])) if o["rank"].isdigit() else (1, 99))
-    return {"order": order, "payouts": payouts}
+    whole = soup.get_text(" ")
+    pm = re.search(r"ペース\s*[:：]\s*([HMS])", whole)
+    return {"order": order, "payouts": payouts, "pace": pm.group(1) if pm else ""}

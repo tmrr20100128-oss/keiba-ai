@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import json
 import os
+from datetime import datetime
 from typing import Callable, Optional
 
 import scraper
@@ -108,7 +109,9 @@ def run_day(date_str: str, venues: Optional[list] = None, budget: int = 3000, mw
             result = scraper.get_result(r["race_id"])
             if not result or len(info.horses) < 3:
                 continue
-            pred = model.predict(info, trio, tri, market_weight=mw, budget=budget)
+            bias = model.bias_for(r, races, scraper.get_result)
+            pred = model.predict(info, trio, tri, market_weight=mw, budget=budget, bias=bias,
+                                 race_date=datetime.strptime(date_str, "%Y%m%d").date())
             rec = evaluate(pred, result, date_str, budget)
             save_record(rec)
             out.append(rec)

@@ -39,7 +39,76 @@ JOCKEY_TIER2 = ["戸崎", "坂井", "武豊", "松山", "岩田望", "横山武"
 W = dict(
     ability=1.00, aptitude=0.35, pace=0.25, jockey=0.20, gate=0.10,
     weight=0.10, freshness=0.20, age=0.10, last3f=0.25,
+    extra=0.50,   # 試験導入のファクター（距離変化・回り・季節・乗り替わり）。機械学習の検証で見直す
+    bias=0.60,    # 今日の馬場傾向
 )
+# 競馬場の回り
+DIRECTION = {"札幌": "右", "函館": "右", "福島": "右", "中山": "右", "京都": "右", "阪神": "右", "小倉": "右",
+             "東京": "左", "新潟": "左", "中京": "左"}
+
+
+def jockey_tier(name: str) -> int:
+    if not name:
+        return 0
+    if any(name.startswith(t) or t in name for t in JOCKEY_TIER1):
+        return 2
+    if any(name.startswith(t) for t in JOCKEY_TIER2):
+        return 1
+    return 0
+
+
+def bias_for(target: dict, races: list, fetch) -> Optional[dict]:
+    """対象レースより前に行われた、同じ競馬場・同じ芝/ダートのレース結果から馬場傾向を出す
+    target / races: get_race_list() の要素、fetch: race_id → 結果（無ければ None）"""
+    surf = (target.get("course") or "")[:1]
+    t0 = target.get("time") or "99:99"
+    prev = [r for r in races if r["venue"] == target["venue"] and (r.get("course") or "")[:1] == surf
+            and (r.get("time") or "99:99") < t0 and r["race_id"] != target["race_id"]]
+    results = []
+    for r in prev:
+        try:
+            x = fetch(r["race_id"])
+        except Exception:
+            x = None
+        if x:
+            results.append(x)
+    return day_bias(results)
+
+
+def day_bias(results: list) -> Optional[dict]:
+    """
+    その日に終わったレース（同じ競馬場・同じ芝/ダート）の結果から馬場傾向を出す
+    results: get_result() の戻り値のリスト
+    return {"front": -1〜+1（+で前有利）, "inner": -1〜+1（+で内有利）, "n": レース数, "text": 説明}
+    """
+    fr, gt = [], []
+    for res in results:
+        order = res.get("order", [])
+        n = len(order)
+        if n < 6:
+            continue
+        for o in order:
+            if o.get("rank") in ("1", "2", "3"):
+                if o.get("passing"):
+                    fr.append((o["passing"][0] - 1) / (n - 1))
+                if o.get("umaban"):
+                    gt.append((o["umaban"] - 1) / (n - 1))
+    races = len([r for r in results if len(r.get("order", [])) >= 6])
+    if races < 3 or len(fr) < 6:
+        return None
+    front = max(-1.0, min(1.0, (0.45 - sum(fr) / len(fr)) / 0.2))
+    inner = max(-1.0, min(1.0, (0.5 - sum(gt) / len(gt)) / 0.2)) if gt else 0.0
+    words = []
+    if front >= 0.4:
+        words.append("前に行った馬が残りやすい（前残り）")
+    elif front <= -0.4:
+        words.append("後ろから差す馬が届きやすい（差し有利）")
+    if inner >= 0.4:
+        words.append("内枠が有利")
+    elif inner <= -0.4:
+        words.append("外枠が有利")
+    text = "、".join(words) if words else "目立った偏りなし"
+    return {"front": front, "inner": inner, "n": races, "text": text}
 SOFTMAX_K = 3.2           # 能力差を勝率差に変換する強さ
 TAKEOUT = {"win": 0.80, "trio": 0.75, "trifecta": 0.725}   # 払戻率
 LAMBDA2, LAMBDA3 = 0.81, 0.65   # 2着・3着確率の補正（Lo & Bacon-Shone）
@@ -80,6 +149,8 @@ class HorseEval:
     freshness: float = 0.0
     age: float = 0.0
     last3f: float = 0.0
+    extra: float = 0.0
+    bias: float = 0.0
     total: float = 0.0
     p_model: float = 0.0
     p_market: float = 0.0
@@ -151,7 +222,8 @@ def _race_perf(p, cur_level: float) -> Optional[float]:
     return raw
 
 
-def evaluate(info: RaceInfo, market_weight: float = 0.5) -> list[HorseEval]:
+def evaluate(info: RaceInfo, market_weight: float = 0.5, bias: Optional[dict] = None,
+             race_date=None) -> list[HorseEval]:
     cur = race_class_level(info)
     n = len(info.horses)
     evals = []
@@ -171,6 +243,12 @@ def evaluate(info: RaceInfo, market_weight: float = 0.5) -> list[HorseEval]:
     if best3f:
         mu = sum(best3f.values()) / len(best3f)
         sd = (sum((v - mu) ** 2 for v in best3f.values()) / len(best3f)) ** 0.5 or 0.5
+    ratios = []
+    for h in info.horses:
+        bw = h.body_weight or next((p.body_weight for p in h.past if p.body_weight), None)
+        if h.weight_carried and bw:
+            ratios.append(h.weight_carried / bw)
+    ratio_mean = sum(ratios) / len(ratios) if len(ratios) >= max(3, len(info.horses) // 2) else None
     w_mean = [h.weight_carried for h in info.horses if h.weight_carried]
     w_mean = sum(w_mean) / len(w_mean) if w_mean else 55
 
@@ -254,9 +332,13 @@ def evaluate(info: RaceInfo, market_weight: float = 0.5) -> list[HorseEval]:
             if info.venue == "中山" and info.distance == 2500 or info.venue == "東京" and info.distance == 2000:
                 e.gate += (0.5 - rel) * 0.3
 
-        # 6) 斤量
+        # 6) 斤量（馬体重がわかれば斤量÷馬体重の比率で比べる）
         if h.weight_carried:
-            e.weight = (w_mean - h.weight_carried) * 0.06
+            bw = h.body_weight or next((p.body_weight for p in h.past if p.body_weight), None)
+            if bw and ratio_mean:
+                e.weight = (ratio_mean - h.weight_carried / bw) * 6.0
+            else:
+                e.weight = (w_mean - h.weight_carried) * 0.06
 
         # 7) 間隔
         f = 0.0
@@ -295,6 +377,57 @@ def evaluate(info: RaceInfo, market_weight: float = 0.5) -> list[HorseEval]:
             if best3f[h.horse_id] == min(best3f.values()):
                 e.comments.append(f"メンバー最速級の末脚（上がり{best3f[h.horse_id]}）")
 
+        # 10) 試験導入のファクター
+        x = 0.0
+        last = h.past[0] if h.past else None
+        if last and last.distance and info.distance and last.surface == info.surface:
+            dd = info.distance - last.distance
+            if dd <= -300:
+                x += 0.12
+                e.comments.append(f"前走から{-dd}mの距離短縮（狙い目とされる条件）")
+            elif dd >= 400:
+                x -= 0.06
+                e.comments.append(f"前走から{dd}mの距離延長")
+        d_now = DIRECTION.get(info.venue)
+        if d_now:
+            same = [_race_perf(p, cur) for p in h.past if DIRECTION.get(p.venue) == d_now and p.surface == info.surface]
+            other = [_race_perf(p, cur) for p in h.past if DIRECTION.get(p.venue) and DIRECTION.get(p.venue) != d_now
+                     and p.surface == info.surface]
+            same = [v for v in same if v is not None]
+            other = [v for v in other if v is not None]
+            if len(same) >= 2 and len(other) >= 2:
+                diff = sum(same) / len(same) - sum(other) / len(other)
+                x += max(-0.15, min(0.15, diff * 0.3))
+                if diff >= 0.25:
+                    e.comments.append(f"{d_now}回りが得意")
+                elif diff <= -0.25:
+                    e.comments.append(f"{d_now}回りは苦手気味")
+        if race_date is not None and h.body_weight_diff is not None:
+            if race_date.month in (12, 1, 2) and h.body_weight_diff <= -8:
+                x -= 0.08
+                e.comments.append("冬なのに馬体重が大きく減少（体調に注意）")
+            elif race_date.month in (7, 8, 9) and h.body_weight_diff >= 10:
+                x -= 0.06
+                e.comments.append("夏なのに馬体重が大きく増加（太め残りに注意）")
+        if last and last.jockey and h.jockey:
+            up = jockey_tier(h.jockey) - jockey_tier(last.jockey)
+            if up > 0:
+                x += 0.06 * up
+                if not any("乗り替わり" in c for c in e.comments):
+                    e.comments.append(f"格上の騎手（{h.jockey}）に乗り替わり")
+        e.extra = x
+
+        # 11) 今日の馬場傾向
+        if bias:
+            b = bias["front"] * (0.45 - rel_front) * 0.8
+            if h.umaban and n >= 8:
+                b += bias["inner"] * (0.5 - (h.umaban - 1) / max(n - 1, 1)) * 0.5
+            e.bias = b
+            if b >= 0.12:
+                e.comments.append(f"今日の馬場傾向（{bias['text']}）に合う")
+            elif b <= -0.12:
+                e.comments.append(f"今日の馬場傾向（{bias['text']}）には合わない")
+
         evals.append(e)
 
     # --- データなし（新馬など）は平均-αで補完
@@ -308,7 +441,8 @@ def evaluate(info: RaceInfo, market_weight: float = 0.5) -> list[HorseEval]:
     for e in evals:
         e.total = (W["ability"] * e.ability + W["aptitude"] * e.aptitude + W["pace"] * e.pace
                    + W["jockey"] * e.jockey + W["gate"] * e.gate + W["weight"] * e.weight
-                   + W["freshness"] * e.freshness + W["age"] * e.age + W["last3f"] * e.last3f)
+                   + W["freshness"] * e.freshness + W["age"] * e.age + W["last3f"] * e.last3f
+                   + W["extra"] * e.extra + W["bias"] * e.bias)
 
     # --- 市場勝率（人気薄の過大評価を補正）
     inv = [(1 / e.horse.odds) ** 1.12 if e.horse.odds else None for e in evals]
@@ -429,8 +563,9 @@ def _alloc(tickets: list[Ticket], budget: int):
 
 
 def predict(info: RaceInfo, trio_odds: dict, tri_odds: dict, market_weight: float = 0.5,
-            budget: int = 3000, min_trio_prob: float = 0.01) -> Prediction:
-    evals = evaluate(info, market_weight)
+            budget: int = 3000, min_trio_prob: float = 0.01, bias: Optional[dict] = None,
+            race_date=None) -> Prediction:
+    evals = evaluate(info, market_weight, bias=bias, race_date=race_date)
     n = len(evals)
     nums = [e.horse.umaban for e in evals]
 
@@ -692,3 +827,95 @@ def formation_hit(f: Formation, result: dict):
         if t in f.combos:
             return True, yen * f.per // 100
     return False, 0
+
+
+# ---------------------------------------------------------------- レース回顧
+PACE_NAME = {"H": "ハイペース", "M": "平均ペース", "S": "スローペース"}
+
+
+def _pos_word(rel: float) -> str:
+    return "逃げ" if rel < 0.1 else "先行" if rel < 0.35 else "中団" if rel < 0.65 else "後方"
+
+
+def review(pred: "Prediction", result: dict) -> dict:
+    """
+    結果とAIの事前評価から「なぜ来たか」を説明する
+    return {"race": [文], "horses": [{"rank","umaban","name","pop","lines":[文]}]}
+    """
+    order = result.get("order", [])
+    n = len(order)
+    pace = result.get("pace", "")
+    ev_by = {e.horse.umaban: e for e in pred.evals}
+    ai_rank = {e.horse.umaban: i + 1 for i, e in enumerate(sorted(pred.evals, key=lambda e: -e.p_win))}
+    l3 = sorted([o["last3f"] for o in order if o.get("last3f")])
+    cur = race_class_level(pred.info)
+
+    race_lines = []
+    top3 = [o for o in order if o.get("rank") in ("1", "2", "3")]
+    if pace:
+        race_lines.append(f"レースのペースは{PACE_NAME.get(pace, pace)}。")
+    rels = [(o["passing"][-1] - 1) / max(n - 1, 1) for o in top3 if o.get("passing")]
+    if rels:
+        avg = sum(rels) / len(rels)
+        if avg < 0.3:
+            race_lines.append("上位は前の位置にいた馬が中心で、前に行った馬が残る決着でした。")
+        elif avg > 0.6:
+            race_lines.append("上位は後ろから追い込んだ馬が中心で、差し・追い込みが決まるレースでした。")
+        else:
+            race_lines.append("前の馬と後ろの馬が混ざった、極端ではない決着でした。")
+    pops = [o.get("pop") or 99 for o in top3]
+    if any(p >= 6 for p in pops):
+        race_lines.append("人気薄が馬券に絡んだ波乱のレースです。")
+    elif all(p <= 3 for p in pops):
+        race_lines.append("上位人気どうしで決まった堅いレースです。")
+
+    horses = []
+    for o in top3:
+        u = o["umaban"]
+        e = ev_by.get(u)
+        lines = []
+        if e:
+            if e.mark:
+                lines.append(f"AIの印は{e.mark}（AI評価{ai_rank.get(u)}番手・3着以内の予想確率{e.p_top3 * 100:.0f}%）。")
+            else:
+                lines.append(f"AIは無印（AI評価{ai_rank.get(u)}番手・3着以内の予想確率{e.p_top3 * 100:.0f}%）で、見抜けなかった馬です。")
+        if o.get("passing"):
+            first = (o["passing"][0] - 1) / max(n - 1, 1)
+            last_c = (o["passing"][-1] - 1) / max(n - 1, 1)
+            pw = _pos_word(first)
+            if pace == "S" and first < 0.35:
+                lines.append(f"{pw}の位置で、スローペースの恩恵を受けました（展開が向いた）。")
+            elif pace == "H" and last_c > 0.5:
+                lines.append(f"ハイペースで前の馬がバテるなか、{pw}から差し込みました（展開が向いた）。")
+            elif first < 0.35:
+                lines.append(f"{pw}の位置から粘り込みました。")
+            elif last_c - first < -0.3:
+                lines.append(f"{pw}から道中で一気に位置を上げる積極的な競馬でした。")
+            else:
+                lines.append(f"{pw}の位置から伸びました。")
+        if o.get("last3f") and l3:
+            r3 = l3.index(o["last3f"]) + 1
+            if r3 == 1:
+                lines.append(f"上がり3ハロンはメンバー最速（{o['last3f']}秒）の末脚でした。")
+            elif r3 <= 3:
+                lines.append(f"上がり3ハロンは{r3}番目に速い（{o['last3f']}秒）脚でした。")
+        if e and e.horse.past:
+            h, last = e.horse, e.horse.past[0]
+            info = pred.info
+            if last.surface and info.surface and last.surface != info.surface:
+                lines.append(f"前走は{'芝' if last.surface == '芝' else 'ダート'}で、今回は馬場替わりが合った可能性があります。")
+            elif last.distance and info.distance and abs(info.distance - last.distance) >= 200:
+                word = "短縮" if info.distance < last.distance else "延長"
+                lines.append(f"前走から{abs(info.distance - last.distance)}mの距離{word}がプラスに働いた可能性があります。")
+            if past_class_level(last.grade, cur) > cur + 0.4:
+                lines.append("前走は今回より格上のレースで、相手が楽になっていました。")
+            if last.jockey and h.jockey and not last.jockey.startswith(h.jockey[:2]):
+                lines.append(f"騎手が{last.jockey}から{h.jockey}に乗り替わっていました。")
+            if h.interval_weeks is not None and h.interval_weeks >= 12:
+                lines.append("休み明けでしたが、しっかり仕上がっていました。")
+            if last.finish and last.finish >= 6 and (o.get("pop") or 0) >= 5:
+                lines.append(f"前走{last.finish}着で人気を落としていましたが、巻き返しました。")
+        if (o.get("pop") or 0) >= 6 and len(lines) <= 2:
+            lines.append("データ上は目立つ材料が少なく、出遅れや不利の有無などはレース映像での確認が必要です。")
+        horses.append({"rank": o["rank"], "umaban": u, "name": o.get("name", ""), "pop": o.get("pop"), "lines": lines})
+    return {"race": race_lines, "horses": horses}

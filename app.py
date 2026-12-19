@@ -134,6 +134,17 @@ def load_result(race_id):
     return scraper.get_result(race_id)
 
 
+def fetch_result_cached(race_id):
+    """確定済みの結果は長く覚えておく（馬場傾向の計算で何度も使うため）"""
+    store = st.session_state.setdefault("_res_cache", {})
+    if race_id in store:
+        return store[race_id]
+    r = scraper.get_result(race_id)
+    if r:
+        store[race_id] = r
+    return r
+
+
 def is_hit(t, result):
     if not result:
         return False
@@ -342,7 +353,8 @@ def analyze_day(date_str, mw, budget, only_future, _progress=None):
             info, trio, tri = scraper.get_race(r["race_id"], with_combo_odds=False)   # 速さ優先（三連系オッズは推定）
             if len(info.horses) < 3:
                 continue
-            pred = model.predict(info, trio, tri, market_weight=mw, budget=budget)
+            bias = model.bias_for(r, races, scraper.get_result)
+            pred = model.predict(info, trio, tri, market_weight=mw, budget=budget, bias=bias, race_date=d)
             forms = model.build_formations(pred, trio, tri, budget)
             hon = max(pred.evals, key=lambda e: e.p_win)
             best = max((f for f in forms if f.kind != "複勝"), key=lambda f: f.prob * min(f.ev, 1.3))
@@ -353,7 +365,7 @@ def analyze_day(date_str, mw, budget, only_future, _progress=None):
                 "hon_no": hon.horse.umaban, "hon_waku": hon.horse.waku or waku_from_umaban(hon.horse.umaban, len(info.horses)),
                 "hon_name": hon.horse.name, "hon_top3": hon.p_top3, "hon_win": hon.p_win, "hon_odds": hon.horse.odds,
                 "best": f"{best.kind}フォーメーション {best.title}", "best_prob": best.prob, "best_ev": best.ev,
-                "best_points": best.points, "best_rank": best.rank,
+                "best_points": best.points, "best_rank": best.rank, "bias": bias["text"] if bias else "",
             })
         except Exception:
             continue
@@ -409,7 +421,8 @@ def show_recommend_page(budget, mw):
 <b>{esc(x["hon_name"])}</b><span class="small">{esc(x["hon_odds"] or "-")}倍</span></div>
 <div class="bars" style="grid-template-columns:1fr"><div>3着以内 <b>{x["hon_top3"] * 100:.0f}%</b> <span class="stars">{stars}</span>
 {bar(x["hon_top3"], "#1f6fd1")}</div></div>
-<div style="font-size:.8rem;margin-top:6px">おすすめ：{reco}</div></div></div></div>""")
+<div style="font-size:.8rem;margin-top:6px">おすすめ：{reco}</div>
+{f'<div class="small" style="margin-top:3px">今日の馬場：{esc(x["bias"])}</div>' if x.get("bias") else ""}</div></div></div>""")
         st.button("このレースを見る →", key=f"go{x['race_id']}", on_click=_open_race, args=(x["race_id"], d),
                   use_container_width=True)
     st.caption("※AIの精度はまだ実データで検証中です。結果を保証するものではありません。少額で楽しんでください。")
@@ -577,7 +590,9 @@ if len(info.horses) < 3:
     st.warning("出走馬のデータが取れませんでした。出馬表の発表前かもしれません。")
     st.stop()
 
-pred = model.predict(info, trio_odds, tri_odds, market_weight=mw, budget=int(budget), min_trio_prob=min_trio)
+bias = model.bias_for(r0, races, fetch_result_cached)
+pred = model.predict(info, trio_odds, tri_odds, market_weight=mw, budget=int(budget), min_trio_prob=min_trio,
+                     bias=bias, race_date=date)
 evs = sorted(pred.evals, key=lambda e: -e.p_win)
 result = load_result(race_id) if date <= dt.datetime.now(JST).date() else None
 rank_of = {o["umaban"]: o["rank"] for o in result["order"]} if result else {}
@@ -604,6 +619,8 @@ if info.weather:
 if info.going:
     chips.append(f"馬場 {info.going}")
 chips.append(f"展開 {pred.pace_forecast}")
+if bias:
+    chips.append(f"今日の馬場：{bias['text']}（{bias['n']}R分）")
 html_block(f"""<div class="kc">
 <div class="kc-hd"><span class="kc-venue">{esc(info.venue)} {info.race_no}R</span>
 <span class="kc-name">{esc(info.name)}</span>{grade_badge(info.grade)}</div>
@@ -643,6 +660,19 @@ if result:
     html_block(f"""<div class="kc"><div class="sec" style="margin-top:0">🏁 レース結果</div>{rows}
 <div style="margin-top:8px">{''.join(pays)}</div><div style="margin-top:8px;font-weight:800">{verdict}</div>
 <div class="small">※結果確定後は最終オッズで予想を再計算しているため、発走前の予想とは少し異なる場合があります</div></div>""")
+
+    # ---- 回顧（なぜ来たか）
+    rv = model.review(pred, result)
+    blocks = []
+    for x in rv["horses"]:
+        pop_tag = '<span class="tag tag-good">人気薄</span>' if (x["pop"] or 0) >= 6 else ""
+        lis = "".join(f"<li>{esc(l)}</li>" for l in x["lines"])
+        blocks.append(f'<div style="margin-top:10px"><div class="kc-hd"><span class="res">{esc(x["rank"])}着</span>'
+                      f'{num(x["umaban"])}<b>{esc(x["name"])}</b><span class="small">{esc(x["pop"] or "-")}人気</span>{pop_tag}</div>'
+                      f'<ul style="margin:4px 0 0 1.1em;padding:0;font-size:.84rem">{lis}</ul></div>')
+    html_block(f'<div class="kc"><div class="sec" style="margin-top:0">🔍 レース回顧（なぜ来たか）</div>'
+               f'<div style="font-size:.86rem">{esc(" ".join(rv["race"]))}</div>{"".join(blocks)}'
+               f'<div class="small" style="margin-top:8px">※データから読み取れる範囲の説明です。出遅れ・不利・当日の状態などはレース映像で確認してください。</div></div>')
 
 # ---- AIの見解
 def place_str(h):
@@ -791,9 +821,11 @@ with tab3:
         br.append({"馬": f"{e.mark}{e.horse.umaban} {e.horse.name}",
                    "能力": round(e.ability, 2), "適性": round(e.aptitude, 2), "展開": round(e.pace, 2),
                    "騎手": round(e.jockey, 2), "枠": round(e.gate, 2), "斤量": round(e.weight, 2),
-                   "状態/間隔": round(e.freshness, 2), "上がり": round(e.last3f, 2), "総合": round(e.total, 2)})
+                   "状態/間隔": round(e.freshness, 2), "上がり": round(e.last3f, 2),
+                   "条件変化": round(e.extra, 2), "今日の馬場": round(e.bias, 2), "総合": round(e.total, 2)})
     st.dataframe(pd.DataFrame(br), hide_index=True, use_container_width=True)
-    st.caption("数字が大きいほどプラス評価。能力＝近走の内容、適性＝同条件の成績、展開＝ペースと脚質の相性。")
+    st.caption("数字が大きいほどプラス評価。能力＝近走の内容、適性＝同条件の成績、展開＝ペースと脚質の相性、"
+               "条件変化＝距離短縮・回り・季節と馬体重・騎手の乗り替わり（試験導入）、今日の馬場＝同じ日の前のレースの傾向。")
 
 # ---------------------------------------------------------------- 使い方
 with tab4:

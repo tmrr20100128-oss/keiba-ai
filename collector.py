@@ -212,13 +212,18 @@ def cmd_odds(date: str) -> int:
         write_json(p, snap, gz=True)
         saved += 1
         try:
-            record_prediction(date, rid, b, snap)
+            record_prediction(date, rid, b, snap, races)
         except Exception as ex:
             log_issue(date, "予想記録失敗", rid, f"{b}: {str(ex)[:200]}")
     return saved
 
 
-def record_prediction(date: str, rid: str, bucket: str, snap: dict) -> None:
+def local_result(date: str, rid: str):
+    p = os.path.join(DATA_DIR, "results", date, f"{rid}.json")
+    return read_json(p)["result"] if os.path.exists(p) else None
+
+
+def record_prediction(date: str, rid: str, bucket: str, snap: dict, races: list = None) -> None:
     """そのスナップショット時点のオッズだけを使ってAI予想を記録（未来情報を使わない）"""
     ent = load_entries(date, rid)
     if ent is None:
@@ -237,9 +242,16 @@ def record_prediction(date: str, rid: str, bucket: str, snap: dict) -> None:
     info.horses = [h for h in info.horses if h.odds]
     if len(info.horses) < 3:
         return
-    out = {"meta": {**meta(), "bucket": bucket, "odds_fetched_at": snap["meta"]["fetched_at"]}, "models": {}}
+    # その時点で確定していた同じ日のレース結果だけで馬場傾向を出す（未来の情報は使わない）
+    bias = None
+    target = next((r for r in (races or []) if r["race_id"] == rid), None)
+    if target:
+        bias = model.bias_for(target, races, lambda x: local_result(date, x))
+    rdate = datetime.strptime(date, "%Y%m%d").date()
+    out = {"meta": {**meta(), "bucket": bucket, "odds_fetched_at": snap["meta"]["fetched_at"],
+                    "bias": bias}, "models": {}}
     for name, mw in (("A_能力のみ", 0.0), ("B_市場のみ", 1.0), ("C_統合", 0.5)):
-        pred = model.predict(info, snap["trio"], snap["trifecta"], market_weight=mw)
+        pred = model.predict(info, snap["trio"], snap["trifecta"], market_weight=mw, bias=bias, race_date=rdate)
         out["models"][name] = {
             "confidence": pred.confidence[:1],
             "horses": [{"umaban": e.horse.umaban, "horse_id": e.horse.horse_id, "odds": e.horse.odds,
@@ -258,6 +270,7 @@ def record_prediction(date: str, rid: str, bucket: str, snap: dict) -> None:
 def cmd_results(date: str) -> int:
     races = guard(scraper.get_race_list, date)
     saved = 0
+    now = now_jst()
     for r in races:
         if out_of_time():
             break
@@ -265,6 +278,11 @@ def cmd_results(date: str) -> int:
         p = path("results", date, f"{rid}.json")
         if os.path.exists(p):
             continue
+        if date == now.strftime("%Y%m%d") and r.get("time"):
+            hh, mm = map(int, r["time"].split(":"))
+            post = datetime(int(date[:4]), int(date[4:6]), int(date[6:]), hh, mm, tzinfo=JST)
+            if (now - post).total_seconds() < 8 * 60:
+                continue      # まだ確定していないので取りに行かない
         res = guard(scraper.get_result, rid)
         if not res:
             continue      # まだ確定していない
@@ -377,6 +395,11 @@ def main(argv):
             date = arg or today
             n = cmd_results(date)
             msg = f"{date} 結果 {n}件"
+        elif job == "hasraces":
+            # 今日が開催日なら 0、開催がなければ 3 で終了（ループ実行の判定用）
+            races = guard(scraper.get_race_list, arg or today)
+            print(f"races={len(races)}")
+            sys.exit(0 if races else 3)
         elif job == "backfill":
             n = cmd_backfill(int(arg or os.environ.get("BACKFILL_SCAN_DAYS", "14")))
             msg = f"過去データ {n}レース"
