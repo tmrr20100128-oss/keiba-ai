@@ -163,6 +163,14 @@ class HorseEval:
     comments: list = field(default_factory=list)
     data_count: int = 0
     same_cond_record: str = ""
+    # オリジナル指数（このツール独自。高いほど強い。未検証）
+    idx_ability: float = 0.0      # 能力指数：近走の内容とクラスから。レースをまたいで比べられる
+    idx_ai: float = 0.0           # AI指数：能力指数に今回の条件（適性・展開・騎手など）を加えたもの
+    past_idx: list = field(default_factory=list)   # 近走ごとの走破指数（近い順、無いレースは None）
+    # スタートの特徴（今は表示だけ。予想には入れていない）
+    late_starts: int = 0          # 出遅れたと思われるレース数
+    makuri: int = 0               # 道中で大きく位置を上げたレース数
+    start_runs: int = 0           # 判定に使えたレース数
 
 
 @dataclass
@@ -486,7 +494,51 @@ def evaluate(info: RaceInfo, market_weight: float = 0.5, bias: Optional[dict] = 
     top2, top3 = place_probs(p)
     for e, a, b in zip(evals, top2, top3):
         e.p_top2, e.p_top3 = a, b
+    for e in evals:
+        e.idx_ability = ability_index(e.ability, cur)
+        e.idx_ai = e.idx_ability + IDX_SCALE * (e.total - W["ability"] * e.ability)
+        e.past_idx = [past_index(p, cur) for p in e.horse.past[:5]]
+        e.late_starts, e.makuri, e.start_runs = start_profile(e.horse)
     return evals
+
+
+# ---------------------------------------------------------------- オリジナル指数・スタートの特徴
+IDX_BASE, IDX_SCALE = 40.0, 28.0   # 未勝利の平均的な馬 ≒ 40、G1を勝つ馬 ≒ 80
+
+
+def ability_index(ability: float, cur_level: float) -> float:
+    """能力値（今回のクラス基準）→ クラスをまたいで比べられる指数"""
+    return IDX_BASE + IDX_SCALE * (ability + 0.13 * cur_level - 0.58)
+
+
+def past_index(p, cur_level: float) -> Optional[float]:
+    perf = _race_perf(p, cur_level)
+    if perf is None or p.finish is None:
+        return None
+    return round(ability_index(perf, cur_level))
+
+
+def start_profile(h: Horse) -> tuple:
+    """
+    過去5走の通過順位から (出遅れ回数, 捲り回数, 判定できたレース数)
+    出遅れ：いつもより最初のコーナーの位置が大きく後ろ（普段は前に行く馬が後方にいた）
+    捲り：最初のコーナーから最後のコーナーまでに大きく位置を上げた
+    """
+    rels = []
+    for p in h.past[:5]:
+        if p.passing and p.field_size and p.field_size >= 6:
+            fs = p.field_size - 1
+            rels.append(((p.passing[0] - 1) / fs, (p.passing[-1] - 1) / fs, len(p.passing)))
+    late = mak = 0
+    for i, (first, last, k) in enumerate(rels):
+        others = sorted(r[0] for j, r in enumerate(rels) if j != i)
+        if len(others) >= 2:
+            usual = others[len(others) // 2]
+            if usual <= 0.4 and first - usual >= 0.35 and first >= 0.5:
+                late += 1
+        if k >= 2 and first >= 0.4 and first - last >= 0.3:
+            mak += 1
+    return late, mak, len(rels)
 
 
 # ---------------------------------------------------------------- 確率計算

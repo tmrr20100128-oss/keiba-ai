@@ -59,8 +59,14 @@ h1 {font-size: 1.45rem !important; margin-bottom: 0 !important;}
 .bar {height:6px; border-radius:3px; background:rgba(127,127,127,.18); overflow:hidden; margin-top:3px;}
 .bar > i {display:block; height:100%; border-radius:3px;}
 .bars {display:grid; grid-template-columns: 1fr 1fr; gap:4px 12px; margin-top:6px; font-size:.72rem;}
-.tag {font-size:.68rem; font-weight:700; padding:1px 6px; border-radius:4px;}
+.tag {white-space:nowrap; font-size:.68rem; font-weight:700; padding:1px 6px; border-radius:4px;}
 .tag-good {background:#ffe6a8; color:#7a4b00;} .tag-bad {background:#e5e7eb; color:#555;}
+.tag-st {background:#fde2e2; color:#8a1c1c;} .tag-mk {background:#dcfce7; color:#14532d;}
+.idx {display:inline-block; min-width:40px; text-align:center; border-radius:8px; padding:1px 6px; margin-top:3px;
+      font-size:.95rem; font-weight:800; background:#eef2ff; color:#3730a3;}
+.idx small {display:block; font-size:.58rem; font-weight:600; color:#6366f1; margin-top:-2px;}
+.idx.i1 {background:#4f46e5; color:#fff;} .idx.i1 small {color:#e0e7ff;}
+.pc i {font-style:normal; font-size:.65rem; color:#4338ca; font-weight:700;}
 .res {font-size:.72rem; font-weight:800; padding:1px 6px; border-radius:4px; background:#222; color:#fff;}
 details.dt {margin-top:6px; font-size:.8rem;}
 details.dt summary {cursor:pointer; opacity:.7;}
@@ -700,8 +706,14 @@ tab1, tab2, tab3, tab4 = st.tabs(["🐎 出走馬", "🎯 買い目", "📊 分�
 
 # ---------------------------------------------------------------- 出走馬
 with tab1:
-    order = st.radio("並び順", ["馬番順", "AI評価順"], horizontal=True, label_visibility="collapsed", key="hsort")
-    lst = sorted(pred.evals, key=lambda e: e.horse.umaban or 99) if order == "馬番順" else evs
+    order = st.radio("並び順", ["馬番順", "AI評価順", "指数順"], horizontal=True, label_visibility="collapsed", key="hsort")
+    if order == "馬番順":
+        lst = sorted(pred.evals, key=lambda e: e.horse.umaban or 99)
+    elif order == "指数順":
+        lst = sorted(pred.evals, key=lambda e: -e.idx_ai)
+    else:
+        lst = evs
+    idx_top = max(e.idx_ai for e in pred.evals)
     rows = []
     for e in lst:
         h = e.horse
@@ -712,6 +724,12 @@ with tab1:
             tags += '<span class="tag tag-good">妙味○</span>'
         elif e.value < 0.8 and (h.popularity or 99) <= 3:
             tags += '<span class="tag tag-bad">過剰人気</span>'
+        if e.late_starts >= 2:
+            tags += f'<span class="tag tag-st">出遅れ癖 {e.late_starts}/{e.start_runs}</span>'
+        elif e.late_starts == 1 and e.start_runs <= 3:
+            tags += '<span class="tag tag-st">出遅れ注意</span>'
+        if e.makuri >= 2:
+            tags += '<span class="tag tag-mk">捲れる</span>'
         if result and h.umaban in rank_of:
             rk = rank_of[h.umaban]
             tags = f'<span class="res">{esc(rk)}{"着" if rk.isdigit() else ""}</span>' + tags
@@ -719,10 +737,20 @@ with tab1:
                                        e.runstyle, h.interval or "",
                                        (f"{h.body_weight}({h.body_weight_diff:+d})" if h.body_weight and h.body_weight_diff is not None else "")] if x)
         past = ""
-        for p in h.past[:5]:
+        for p, pi in zip(h.past[:5], e.past_idx):
             cls = f"p{p.finish}" if p.finish in (1, 2, 3) else ""
             past += (f'<div class="pc {cls}"><b>{esc(p.finish_raw)}着</b>{esc(p.venue)} {esc(p.surface)}{esc(p.distance or "")}'
-                     f'<br>{esc(p.popularity or "-")}人気 {esc(p.date[5:])}</div>')
+                     f'<br>{esc(p.popularity or "-")}人気 {esc(p.date[5:])}'
+                     f'{f"<br><i>指数{pi}</i>" if pi is not None else ""}</div>')
+        start_line = ""
+        if e.start_runs:
+            parts = []
+            if e.late_starts:
+                parts.append(f"出遅れたと思われるレース {e.late_starts}回")
+            if e.makuri:
+                parts.append(f"道中で位置を大きく上げたレース {e.makuri}回")
+            start_line = (f'<div class="small">スタート：{"、".join(parts) if parts else "目立った出遅れなし"}'
+                          f'（近{e.start_runs}走の通過順位から判定・予想には未反映）</div>')
         comments = "".join(f"<li>{esc(c)}</li>" for c in e.comments[:6])
         rows.append(f"""<div class="hz">{num(h.umaban, small=False)}
 <div class="hz-m"><div class="hz-nm">{mk(e.mark)}<span class="n">{esc(h.name)}</span>{tags}</div>
@@ -731,11 +759,16 @@ with tab1:
 <div>3着内 <b>{e.p_top3 * 100:.0f}%</b>{bar(e.p_top3, "#1f6fd1")}</div></div>
 <details class="dt"><summary>詳細・近5走</summary>
 <div class="small">父 {esc(h.sire)} ／ 母父 {esc(h.damsire)} ／ {esc(h.trainer)}</div>
+<div class="small">能力指数 <b>{e.idx_ability:.0f}</b>（近走の内容とクラス）＋ 今回の条件 {e.idx_ai - e.idx_ability:+.0f} ＝ AI指数 <b>{e.idx_ai:.0f}</b></div>
+{start_line}
 <ul style="margin:4px 0 0 1.1em;padding:0">{comments}</ul><div class="past">{past or '<span class="small">過去のレースデータなし</span>'}</div>
 </details></div>
-<div class="hz-r"><div class="hz-odds">{esc(h.odds or "-")}</div><div class="hz-pop">{f"{h.popularity}人気" if h.popularity else ""}</div></div></div>""")
+<div class="hz-r"><div class="hz-odds">{esc(h.odds or "-")}</div><div class="hz-pop">{f"{h.popularity}人気" if h.popularity else ""}</div>
+<div class="idx{" i1" if e.idx_ai == idx_top else ""}">{e.idx_ai:.0f}<small>AI指数</small></div></div></div>""")
     html_block('<div class="kc" style="padding:4px 10px">' + "".join(rows) + "</div>")
-    html_block('<div class="small">印：◎本命 ○対抗 ▲単穴 △連下 ☆穴 ／ 妙味：AI勝率がオッズより高い＝お買い得</div>')
+    html_block('<div class="small">印：◎本命 ○対抗 ▲単穴 △連下 ☆穴 ／ 妙味：AI勝率がオッズより高い＝お買い得<br>'
+               'AI指数：このツール独自の指数。目安は 40＝未勝利の平均、50＝3勝クラスの平均、55〜60＝オープン・重賞の平均、70以上＝G1級（未検証）。'
+               '色付きはこのレースの指数1位。出遅れ癖・捲れるは近走の通過順位からの判定で、予想にはまだ入れていません。</div>')
 
 # ---------------------------------------------------------------- 買い目
 with tab2:
@@ -822,7 +855,9 @@ with tab3:
                    "能力": round(e.ability, 2), "適性": round(e.aptitude, 2), "展開": round(e.pace, 2),
                    "騎手": round(e.jockey, 2), "枠": round(e.gate, 2), "斤量": round(e.weight, 2),
                    "状態/間隔": round(e.freshness, 2), "上がり": round(e.last3f, 2),
-                   "条件変化": round(e.extra, 2), "今日の馬場": round(e.bias, 2), "総合": round(e.total, 2)})
+                   "条件変化": round(e.extra, 2), "今日の馬場": round(e.bias, 2), "総合": round(e.total, 2),
+                   "能力指数": round(e.idx_ability), "AI指数": round(e.idx_ai),
+                   "出遅れ": f"{e.late_starts}/{e.start_runs}", "捲り": e.makuri})
     st.dataframe(pd.DataFrame(br), hide_index=True, use_container_width=True)
     st.caption("数字が大きいほどプラス評価。能力＝近走の内容、適性＝同条件の成績、展開＝ペースと脚質の相性、"
                "条件変化＝距離短縮・回り・季節と馬体重・騎手の乗り替わり（試験導入）、今日の馬場＝同じ日の前のレースの傾向。")
