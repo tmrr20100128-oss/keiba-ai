@@ -133,6 +133,8 @@ class Horse:
     weight_carried: Optional[float] = None
     odds: Optional[float] = None
     popularity: Optional[int] = None
+    place_lo: Optional[float] = None   # 複勝オッズ（下限）
+    place_hi: Optional[float] = None   # 複勝オッズ（上限）
     body_weight: Optional[int] = None
     body_weight_diff: Optional[int] = None
     rest_note: str = ""                # 休養明け・鉄砲成績など
@@ -471,6 +473,25 @@ def get_odds(race_id: str, bet_type: int) -> tuple[str, dict]:
     return status, out
 
 
+def get_place_odds(race_id: str) -> dict:
+    """複勝オッズ {馬番: (下限, 上限)}。発売前は空"""
+    url = f"{BASE}/api/api_get_jra_odds.html?race_id={race_id}&type=2&action=update"
+    try:
+        data = json.loads(_get(url, ttl=60).decode("utf-8", "replace"))
+    except Exception:
+        return {}
+    d = data.get("data")
+    if not isinstance(d, dict) or data.get("status") in ("yoso", "NG"):
+        return {}
+    out = {}
+    for k, v in (d.get("odds", {}).get("2", {}) or {}).items():
+        if isinstance(v, list) and len(v) >= 2:
+            lo, hi = _num(v[0]), _num(v[1])
+            if lo and lo > 0:
+                out[int(k)] = (lo, hi or lo)
+    return out
+
+
 def get_race(race_id: str, with_combo_odds: bool = True, light: bool = False) -> tuple[RaceInfo, dict, dict]:
     """
     レースの全データ取得
@@ -514,6 +535,11 @@ def get_race(race_id: str, with_combo_odds: bool = True, light: bool = False) ->
         # 枠順確定前は仮番号（並び順）を振る
         for i, h in enumerate(info.horses, 1):
             h.umaban = h.umaban or i
+    if has_umaban and status not in ("yoso", "NG"):
+        place = get_place_odds(race_id)
+        for h in info.horses:
+            if h.umaban in place:
+                h.place_lo, h.place_hi = place[h.umaban]
     trio, tri = {}, {}
     if with_combo_odds and has_umaban and status not in ("yoso", "NG"):
         _, trio = get_odds(race_id, 7)

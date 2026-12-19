@@ -100,6 +100,17 @@ details.dt summary {cursor:pointer; opacity:.7;}
 .reco {display:flex; gap:10px; align-items:center;}
 .reco-no {font-size:1.3rem; font-weight:900; width:26px; text-align:center; opacity:.6;}
 .stars {color:#f5a700; letter-spacing:1px;}
+/* 注目馬・内訳 */
+.pick {padding:8px 0; border-top:1px dashed rgba(127,127,127,.3);}
+.pick:first-of-type {border-top:none;}
+.pick-odds {display:grid; grid-template-columns:repeat(4,1fr); gap:4px; margin-top:6px; text-align:center;}
+.pick-odds div {background:rgba(127,127,127,.1); border-radius:8px; padding:4px 2px;}
+.pick-odds span {display:block; font-size:.66rem; opacity:.7;}
+.pick-odds b {font-size:.86rem;}
+.bd-row {display:flex; align-items:center; gap:8px; padding:4px 0; border-bottom:1px solid rgba(127,127,127,.12);}
+.bd-row .tk-combo {flex:1;}
+.bd-p {font-size:.72rem; opacity:.7; width:44px; text-align:right;}
+.bd-o {font-weight:800; font-size:.85rem; width:78px; text-align:right;}
 /* レース一覧のボタンを左寄せ */
 div.stButton > button {justify-content:flex-start; text-align:left; border-radius:12px;}
 div.stButton > button p {text-align:left;}
@@ -634,9 +645,24 @@ if result:
 <div class="small">※結果確定後は最終オッズで予想を再計算しているため、発走前の予想とは少し異なる場合があります</div></div>""")
 
 # ---- AIの見解
+def place_str(h):
+    if h.place_lo:
+        return f"{h.place_lo:.1f}〜{h.place_hi:.1f}倍"
+    return "発売前"
+
+
+def pick_row(e, label):
+    h = e.horse
+    return f"""<div class="pick"><div class="kc-hd"><span class="small" style="width:38px">{label}</span>{mk(e.mark)}{num(h.umaban, small=False)}
+<b style="font-size:1.05rem">{esc(h.name)}</b></div>
+<div class="pick-odds"><div><span>単勝</span><b>{esc(h.odds or "-")}倍</b></div><div><span>複勝</span><b>{place_str(h)}</b></div>
+<div><span>勝率</span><b>{e.p_win * 100:.0f}%</b></div><div><span>3着内</span><b>{e.p_top3 * 100:.0f}%</b></div></div></div>"""
+
+
 h0 = evs[0]
-html_block(f"""<div class="kc"><div class="kc-hd"><span class="small">🧠 AIの本命</span>{mk("◎")}{num(h0.horse.umaban, small=False)}
-<b style="font-size:1.1rem">{esc(h0.horse.name)}</b><span class="chip">勝率 {h0.p_win * 100:.0f}%</span></div>
+ana_e = next((e for e in pred.evals if e.mark == "☆"), None)
+picks = pick_row(h0, "本命") + (pick_row(ana_e, "穴") if ana_e else "")
+html_block(f"""<div class="kc"><div class="small" style="font-weight:700">🧠 AIの注目馬</div>{picks}
 <div style="margin-top:8px;font-size:.88rem">{esc(pred.summary)}</div>
 <div class="small" style="margin-top:4px">{esc(pred.pace_comment)}</div></div>""")
 
@@ -696,7 +722,11 @@ with tab2:
         if f.kind == "複勝":
             title = f'{f.title}<small>{esc(f.note)}</small>'
             amt = f'{f.total:,}円'
-            meta = f'3着以内に来る確率 <b>{f.prob * 100:.0f}%</b> ・ 配当は購入画面で確認'
+            if f.odds_lo:
+                meta = (f'3着以内に来る確率 <b>{f.prob * 100:.0f}%</b> ・ 複勝オッズ <b>{f.odds_lo:.1f}〜{f.odds_hi:.1f}倍</b>'
+                        f' ・ 期待値 <b>{f.ev:.2f}</b>{" ✨" if f.ev >= 1.2 else ""}')
+            else:
+                meta = f'3着以内に来る確率 <b>{f.prob * 100:.0f}%</b> ・ 複勝オッズは発売開始後に表示'
             inner = ""
         else:
             title = f'{f.kind}フォーメーション　{f.title}<small>{esc(f.note)}</small>'
@@ -705,8 +735,11 @@ with tab2:
             meta = (f'的中率 <b>{f.prob * 100:.1f}%</b> ・ 期待値 <b>{f.ev:.2f}</b>{" ✨" if f.ev >= 1.2 else ""}'
                     f' ・ 配当目安 {f.odds_lo:,.0f}〜{f.odds_hi:,.0f}倍{star}')
             sep = '<span class="ar">→</span>' if f.kind == "三連単" else '<span class="ar">-</span>'
-            inner = "".join(f'<div class="tk-combo" style="margin:3px 0">{sep.join(num(x) for x in c)}</div>'
-                            for c in f.combos)
+            items = sorted(zip(f.combos, f.combo_odds, f.combo_est, f.combo_probs), key=lambda z: -z[3])
+            inner = "".join(
+                f'<div class="bd-row"><span class="tk-combo">{sep.join(num(x) for x in c)}</span>'
+                f'<span class="bd-p">{p * 100:.1f}%</span><span class="bd-o">{o:,.1f}倍{"*" if e else ""}</span></div>'
+                for c, o, e, p in items)
             inner = f'<details class="dt"><summary>買い目の内訳（{f.points}点）</summary>{inner}</details>'
         if hit:
             amt = f'🎯 {pay:,}円<small>的中！</small>'

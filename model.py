@@ -577,6 +577,9 @@ class Formation:
     per: int = 100            # 1点あたりの金額
     rank: str = "B"
     note: str = ""
+    combo_odds: list = field(default_factory=list)    # 買い目ごとのオッズ
+    combo_est: list = field(default_factory=list)     # そのオッズが推定かどうか
+    combo_probs: list = field(default_factory=list)
 
     @property
     def points(self) -> int:
@@ -620,26 +623,30 @@ def build_formations(pred: "Prediction", trio_odds: dict, tri_odds: dict, budget
                         combos.append(t)
         if not combos:
             return None
-        probs, odds, est = [], [], False
+        probs, odds, ests, est = [], [], [], False
         for t in combos:
             ix = tuple(idx[x] for x in t)
+            e_one = False
             if kind == "三連単":
                 pr = tri.get(ix, 0)
                 o = tri_odds.get(_key(t))
                 if o is None:
-                    o, est = TAKEOUT["trifecta"] / max(tri_m.get(ix, 1e-7), 1e-7), True
+                    o, e_one = TAKEOUT["trifecta"] / max(tri_m.get(ix, 1e-7), 1e-7), True
             else:
                 sk = tuple(sorted(ix))
                 pr = trio.get(sk, 0)
                 o = trio_odds.get(_key(t))
                 if o is None:
-                    o, est = TAKEOUT["trio"] / max(trio_m.get(sk, 1e-7), 1e-7), True
+                    o, e_one = TAKEOUT["trio"] / max(trio_m.get(sk, 1e-7), 1e-7), True
+            est = est or e_one
             probs.append(pr)
-            odds.append(o)
+            odds.append(round(o, 1))
+            ests.append(e_one)
         prob = sum(probs)
         ev = sum(pr * o for pr, o in zip(probs, odds)) / len(combos)
         return Formation(key, title, kind, [list(c) for c in cols], combos, prob, ev,
-                         round(min(odds), 1), round(max(odds), 1), est, note=note)
+                         round(min(odds), 1), round(max(odds), 1), est, note=note,
+                         combo_odds=odds, combo_est=ests, combo_probs=probs)
 
     forms = []
     third = [tai, tan] + ren
@@ -661,7 +668,9 @@ def build_formations(pred: "Prediction", trio_odds: dict, tri_odds: dict, budget
 
     # 初心者向け：◎の複勝
     e_hon = next(e for e in evals if e.horse.umaban == hon)
-    fuku = Formation("fuku", "◎の複勝", "複勝", [[hon]], [(hon,)], e_hon.p_top3, 0.0, None, None, True,
+    lo, hi = e_hon.horse.place_lo, e_hon.horse.place_hi
+    fuku = Formation("fuku", "◎の複勝", "複勝", [[hon]], [(hon,)], e_hon.p_top3,
+                     e_hon.p_top3 * lo if lo else 0.0, lo, hi, lo is None,
                      per=100, note="選んだ1頭が3着以内なら当たり。はじめての人向け")
     fuku.rank = "S" if e_hon.p_top3 >= 0.6 else ("A" if e_hon.p_top3 >= 0.45 else "B")
     return [fuku] + forms
