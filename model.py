@@ -47,6 +47,37 @@ DIRECTION = {"札幌": "右", "函館": "右", "福島": "右", "中山": "右",
              "東京": "左", "新潟": "左", "中京": "左"}
 
 
+# 騎手の成績表（過去データから自動で作る。app/collector がセットする）
+# {"base": 全体の3着内率, "jockeys": {名前: {"rides", "win", "top3", "exp_top3"}}}
+JOCKEY_STATS: dict = {}
+JOCKEY_PRIOR_RIDES = 30   # 騎乗数が少ないうちは、元の騎手ランクの値に寄せる
+
+
+def jockey_stat(name: str) -> Optional[dict]:
+    if not name or not JOCKEY_STATS:
+        return None
+    js = JOCKEY_STATS.get("jockeys", {})
+    if name in js:
+        return js[name]
+    for k, v in js.items():   # 表記ゆれ（▲☆などの記号・短縮）
+        if k.lstrip("▲△☆◇★") == name.lstrip("▲△☆◇★"):
+            return v
+    return None
+
+
+def jockey_score(name: str) -> float:
+    """騎手の上積み（-0.2〜+0.5）。過去データの3着内率を、少ないうちは騎手ランクの想定値に寄せて使う"""
+    tier = jockey_tier(name)
+    base = JOCKEY_STATS.get("base", 0.22) if JOCKEY_STATS else 0.22
+    prior = base + {2: 0.15, 1: 0.06, 0: 0.0}[tier]
+    st_ = jockey_stat(name)
+    if st_ and st_.get("rides"):
+        rate = (st_["top3"] + prior * JOCKEY_PRIOR_RIDES) / (st_["rides"] + JOCKEY_PRIOR_RIDES)
+    else:
+        rate = prior
+    return max(-0.2, min(0.5, (rate - base) * 2.3))
+
+
 def jockey_tier(name: str) -> int:
     if not name:
         return 0
@@ -322,12 +353,9 @@ def evaluate(info: RaceInfo, market_weight: float = 0.5, bias: Optional[dict] = 
 
         # 4) 騎手
         j = h.jockey or ""
-        if any(j.startswith(t) or t in j for t in JOCKEY_TIER1):
-            e.jockey = 0.35
-        elif any(j.startswith(t) for t in JOCKEY_TIER2):
-            e.jockey = 0.15
+        e.jockey = jockey_score(j)
         if h.past and h.past[0].jockey and j and not h.past[0].jockey.startswith(j[:2]):
-            if e.jockey >= 0.35:
+            if e.jockey >= 0.3:
                 e.comments.append(f"トップ騎手 {j} に乗り替わり")
 
         # 5) 枠（確定後のみ）
@@ -1008,3 +1036,40 @@ def tanpuku(pred: "Prediction", min_top3: float = 0.40, min_win: float = 0.12) -
                     "verdict": verdict, "cls": cls})
     out.sort(key=lambda x: -(x["set_ev"] if x["set_ev"] is not None else (x["win_ev"] or 0) * 0.5))
     return out
+
+
+
+def build_jockey_stats(races: list) -> dict:
+    """
+    過去レース [(RaceInfo の辞書, 結果)] から騎手の成績表を作る
+    exp_top3 = その馬の人気から見た3着内の期待値（人気どおりなら top3 ≒ exp_top3）
+    """
+    pop_cnt, pop_top3 = {}, {}
+    rows = []
+    for race, res in races:
+        if not res:
+            continue
+        jockey_of = {h.get("horse_id"): h.get("jockey") for h in race.get("horses", [])}
+        for o in res.get("order", []):
+            j = jockey_of.get(o.get("horse_id"))
+            if not j or not str(o.get("rank", "")).isdigit():
+                continue
+            top3 = int(o["rank"]) <= 3
+            pop = min(o.get("pop") or 18, 18)
+            pop_cnt[pop] = pop_cnt.get(pop, 0) + 1
+            pop_top3[pop] = pop_top3.get(pop, 0) + top3
+            rows.append((j, int(o["rank"]) == 1, top3, pop))
+    if not rows:
+        return {}
+    pop_rate = {p: pop_top3[p] / pop_cnt[p] for p in pop_cnt}
+    js = {}
+    for j, win, top3, pop in rows:
+        d = js.setdefault(j, {"rides": 0, "win": 0, "top3": 0, "exp_top3": 0.0})
+        d["rides"] += 1
+        d["win"] += win
+        d["top3"] += top3
+        d["exp_top3"] += pop_rate[pop]
+    for d in js.values():
+        d["exp_top3"] = round(d["exp_top3"], 2)
+    base = sum(r[2] for r in rows) / len(rows)
+    return {"base": round(base, 4), "rides": len(rows), "jockeys": js}

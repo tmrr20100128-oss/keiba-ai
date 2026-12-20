@@ -301,6 +301,70 @@ def show_record_page(budget, mw):
 
 
 @st.cache_data(ttl=120, show_spinner=False)
+@st.cache_data(ttl=3600, show_spinner=False)
+def load_jockey_stats():
+    """自動収集が過去データから作った騎手の成績表"""
+    import requests
+    try:
+        r = requests.get(f"{DATA_RAW}/stats/jockeys.json", timeout=15)
+        return r.json() if r.status_code == 200 else {}
+    except Exception:
+        return {}
+
+
+model.JOCKEY_STATS = load_jockey_stats()
+
+
+def jockey_line(name):
+    s = model.jockey_stat(name)
+    if not s or not s.get("rides"):
+        return f"騎手 {name}：過去データにまだ騎乗記録がありません（騎手ランクで評価）"
+    r = s["rides"]
+    t3 = s["top3"] / r * 100
+    diff = (s["top3"] - s["exp_top3"]) / r * 100
+    return (f"騎手 {name}：{r}騎乗・勝率{s['win'] / r * 100:.0f}%・3着内{t3:.0f}%"
+            f"（人気から見た期待より{diff:+.0f}%）{'・騎乗数が少ないので参考程度' if r < 30 else ''}")
+
+
+BUCKET_LABEL = [("m00", "発走直前"), ("m30", "発走30分前"), ("m90", "発走90分前"), ("am", "当日朝")]
+
+
+@st.cache_data(ttl=120, show_spinner=False)
+def load_saved_odds(date_str, race_id):
+    """自動収集（GitHub）が記録した、そのレースの一番新しいオッズ"""
+    import gzip, json, requests
+    for code, label in BUCKET_LABEL:
+        try:
+            r = requests.get(f"{DATA_RAW}/odds/{date_str}/{race_id}_{code}.json.gz", timeout=10)
+        except Exception:
+            continue
+        if r.status_code == 200:
+            try:
+                snap = json.loads(gzip.decompress(r.content).decode("utf-8"))
+            except Exception:
+                continue
+            return snap, label
+    return None, ""
+
+
+def apply_saved_odds(info, snap):
+    win = snap.get("win", {})
+    place = snap.get("place", {})
+    for h in info.horses:
+        if not h.umaban:
+            continue
+        o = win.get(str(h.umaban)) or win.get(f"{h.umaban:02d}")
+        if o:
+            h.odds = o
+        p = place.get(str(h.umaban))
+        if p:
+            h.place_lo, h.place_hi = p[0], p[1]
+    ranked = sorted([h for h in info.horses if h.odds], key=lambda x: x.odds)
+    for i, h in enumerate(ranked, 1):
+        h.popularity = i
+    return snap.get("trio", {}) or {}, snap.get("trifecta", {}) or {}
+
+
 def load_status():
     import requests
     r = requests.get(f"{DATA_RAW}/status.json", timeout=15)
@@ -603,6 +667,15 @@ if len(info.horses) < 3:
     st.warning("出走馬のデータが取れませんでした。出馬表の発表前かもしれません。")
     st.stop()
 
+saved_label = ""
+if info.odds_status in ("limit", "NG") and all(h.umaban for h in info.horses):
+    snap, saved_label = load_saved_odds(date.strftime("%Y%m%d"), race_id)
+    if snap:
+        s_trio, s_tri = apply_saved_odds(info, snap)
+        trio_odds, tri_odds = trio_odds or s_trio, tri_odds or s_tri
+        info.odds_status = "saved"
+        saved_time = (snap.get("meta", {}).get("fetched_at") or "")[11:16]
+
 bias = model.bias_for(r0, races, fetch_result_cached)
 pred = model.predict(info, trio_odds, tri_odds, market_weight=mw, budget=int(budget), min_trio_prob=min_trio,
                      bias=bias, race_date=date)
@@ -645,7 +718,10 @@ html_block(f"""<div class="kc">
 notes = []
 if not drawn:
     notes.append("枠順がまだ確定していません。馬番は仮の番号です（点線の番号）。")
-if info.odds_status == "limit":
+if info.odds_status == "saved":
+    st.info(f"netkeiba からツールへのオッズ取得が制限中のため、自動収集が記録したオッズ（{saved_label}・{saved_time}時点）で"
+            f"計算しています。最新のオッズは netkeiba で確認してください。")
+elif info.odds_status == "limit":
     st.warning("netkeiba からオッズの取得を一時的に制限されています。今の予想は『予想オッズ』で計算しています。"
                "数分おいてからページを開き直してください。")
 elif info.odds_status in ("yoso", "NG", ""):
@@ -792,6 +868,7 @@ with tab1:
 <details class="dt"><summary>詳細・近5走</summary>
 <div class="small">父 {esc(h.sire)} ／ 母父 {esc(h.damsire)} ／ {esc(h.trainer)}</div>
 <div class="small">能力指数 <b>{e.idx_ability:.0f}</b>（近走の内容とクラス）＋ 今回の条件 {e.idx_ai - e.idx_ability:+.0f} ＝ AI指数 <b>{e.idx_ai:.0f}</b></div>
+<div class="small">{esc(jockey_line(h.jockey))}</div>
 {start_line}
 <ul style="margin:4px 0 0 1.1em;padding:0">{comments}</ul><div class="past">{past or '<span class="small">過去のレースデータなし</span>'}</div>
 </details></div>

@@ -203,13 +203,14 @@ def cmd_odds(date: str) -> int:
             log_issue(date, "オッズ取得失敗", rid, f"{b} status={status}")
             continue
         _, trio = guard(scraper.get_odds, rid, 7)
+        place = {str(k): list(v) for k, v in guard(scraper.get_place_odds, rid).items()}
         tri = {}
         if b in ("30分前", "直前"):
             _, tri = guard(scraper.get_odds, rid, 8)
         fetched = now_jst()
         snap = {"meta": {**meta(), "bucket": b, "post_time": post.isoformat(timespec="minutes"),
                          "minutes_to_post": round((post - fetched).total_seconds() / 60, 1), "status": status},
-                "win": win, "trio": trio, "trifecta": tri}
+                "win": win, "place": place, "trio": trio, "trifecta": tri}
         if (post - fetched).total_seconds() < 0:
             log_issue(date, "取得時刻が発走後", rid, b)
             snap["meta"]["after_post"] = True
@@ -298,6 +299,24 @@ def cmd_results(date: str) -> int:
 
 
 # ---------------------------------------------------------------- 過去データの取得（学習用）
+def cmd_jockeys() -> int:
+    """集めた過去レース（history）から騎手の成績表を作って stats/jockeys.json に保存（ネットへのアクセスなし）"""
+    races = []
+    root = os.path.join(DATA_DIR, "history")
+    for day in sorted(os.listdir(root)) if os.path.isdir(root) else []:
+        for f in os.listdir(os.path.join(root, day)):
+            try:
+                d = read_json(os.path.join(root, day, f))
+                races.append((d.get("race", {}), d.get("result")))
+            except Exception:
+                continue
+    stats = model.build_jockey_stats(races)
+    stats["races"] = len(races)
+    stats["updated_at"] = now_jst().isoformat(timespec="seconds")
+    write_json(path("stats", "jockeys.json"), stats)
+    return len(stats.get("jockeys", {}))
+
+
 def cmd_backfill(scan_days: int) -> int:
     state_p = path("state", "backfill.json")
     state = read_json(state_p) if os.path.exists(state_p) else {}
@@ -407,6 +426,12 @@ def main(argv):
         elif job == "backfill":
             n = cmd_backfill(int(arg or os.environ.get("BACKFILL_SCAN_DAYS", "14")))
             msg = f"過去データ {n}レース"
+            try:
+                msg += f"・騎手成績 {cmd_jockeys()}人"
+            except Exception as ex:
+                msg += f"・騎手成績の更新失敗（{str(ex)[:80]}）"
+        elif job == "jockeys":
+            msg = f"騎手成績 {cmd_jockeys()}人"
         else:
             msg = "状態更新"
         update_status(job, True, msg)
