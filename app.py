@@ -645,7 +645,10 @@ html_block(f"""<div class="kc">
 notes = []
 if not drawn:
     notes.append("枠順がまだ確定していません。馬番は仮の番号です（点線の番号）。")
-if info.odds_status in ("yoso", "NG", ""):
+if info.odds_status == "limit":
+    st.warning("netkeiba からオッズの取得を一時的に制限されています。今の予想は『予想オッズ』で計算しています。"
+               "数分おいてからページを開き直してください。")
+elif info.odds_status in ("yoso", "NG", ""):
     notes.append("オッズは netkeiba の『予想オッズ』です。発売開始後は実際のオッズで再計算されます。")
 if not trio_odds:
     notes.append("三連単・三連複のオッズは発売前のため推定値（*印）です。")

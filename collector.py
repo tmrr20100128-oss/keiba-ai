@@ -195,6 +195,10 @@ def cmd_odds(date: str) -> int:
         if os.path.exists(p):
             continue      # 同じ区分は1回だけ（重複保存しない）
         status, win = guard(scraper.get_odds, rid, 1)
+        if scraper.odds_limited(status):
+            # netkeiba にオッズの取得を制限された → この回はここで止めて、次の回（数分後）にまた試す
+            log_issue(date, "オッズ取得を制限されたので中断", rid, f"{b} status=limit")
+            break
         if not win:
             log_issue(date, "オッズ取得失敗", rid, f"{b} status={status}")
             continue
@@ -238,7 +242,7 @@ def record_prediction(date: str, rid: str, bucket: str, snap: dict, races: list 
         return
     win = snap["win"]
     for h in info.horses:
-        h.odds = win.get(str(h.umaban))
+        h.odds = win.get(str(h.umaban)) or win.get(f"{h.umaban:02d}")
     info.horses = [h for h in info.horses if h.odds]
     if len(info.horses) < 3:
         return

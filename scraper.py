@@ -469,8 +469,14 @@ def get_odds(race_id: str, bet_type: int) -> tuple[str, dict]:
     for k, v in odds.items():
         val = _num(v[0]) if isinstance(v, list) and v else None
         if val and val > 0:
-            out[k] = val
+            # 単勝・複勝の馬番は "01" と "1" の両方の形式があるので "1" にそろえる
+            out[str(int(k)) if bet_type in (1, 2) and str(k).isdigit() else k] = val
     return status, out
+
+
+def odds_limited(status: str) -> bool:
+    """netkeiba にオッズの取得を制限されている（status=limit）"""
+    return status == "limit"
 
 
 def get_place_odds(race_id: str) -> dict:
@@ -481,7 +487,7 @@ def get_place_odds(race_id: str) -> dict:
     except Exception:
         return {}
     d = data.get("data")
-    if not isinstance(d, dict) or data.get("status") in ("yoso", "NG"):
+    if not isinstance(d, dict) or data.get("status") in ("yoso", "NG", "limit"):
         return {}
     out = {}
     for k, v in (d.get("odds", {}).get("2", {}) or {}).items():
@@ -526,7 +532,8 @@ def get_race(race_id: str, with_combo_odds: bool = True, light: bool = False) ->
     if has_umaban and win:
         for h in info.horses:
             key = str(h.umaban)
-            if key in win:
+            if key in win or f"{h.umaban:02d}" in win:
+                key = key if key in win else f"{h.umaban:02d}"
                 h.odds = win[key]
         ranked = sorted([h for h in info.horses if h.odds], key=lambda x: x.odds)
         for i, h in enumerate(ranked, 1):
@@ -535,13 +542,13 @@ def get_race(race_id: str, with_combo_odds: bool = True, light: bool = False) ->
         # 枠順確定前は仮番号（並び順）を振る
         for i, h in enumerate(info.horses, 1):
             h.umaban = h.umaban or i
-    if has_umaban and status not in ("yoso", "NG"):
+    if has_umaban and status not in ("yoso", "NG", "limit"):
         place = get_place_odds(race_id)
         for h in info.horses:
             if h.umaban in place:
                 h.place_lo, h.place_hi = place[h.umaban]
     trio, tri = {}, {}
-    if with_combo_odds and has_umaban and status not in ("yoso", "NG"):
+    if with_combo_odds and has_umaban and status not in ("yoso", "NG", "limit"):
         _, trio = get_odds(race_id, 7)
         _, tri = get_odds(race_id, 8)
     info.horses = [h for h in info.horses if not h.scratched]
