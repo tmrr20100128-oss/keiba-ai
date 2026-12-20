@@ -971,3 +971,40 @@ def review(pred: "Prediction", result: dict) -> dict:
             lines.append("データ上は目立つ材料が少なく、出遅れや不利の有無などはレース映像での確認が必要です。")
         horses.append({"rank": o["rank"], "umaban": u, "name": o.get("name", ""), "pop": o.get("pop"), "lines": lines})
     return {"race": race_lines, "horses": horses}
+
+
+# ---------------------------------------------------------------- 単複セット
+def tanpuku(pred: "Prediction", min_top3: float = 0.40, min_win: float = 0.12) -> list:
+    """
+    1頭を単勝と複勝に同じ金額ずつ買う「単複セット」の候補
+    条件：印のある馬で、3着以内の確率が min_top3 以上、勝つ確率が min_win 以上（3着内が固く、頭も狙える）
+    期待値＝当たる確率×オッズ（複勝は低いほうのオッズで計算＝控えめ）。1.0（100%）超えが買いの目安
+    """
+    out = []
+    for e in pred.evals:
+        if e.mark not in ("◎", "○", "▲", "△", "☆"):
+            continue
+        if e.p_top3 < min_top3 or e.p_win < min_win:
+            continue
+        h = e.horse
+        win_ev = e.p_win * h.odds if h.odds else None
+        place_ev = e.p_top3 * h.place_lo if h.place_lo else None
+        set_ev = (win_ev + place_ev) / 2 if win_ev is not None and place_ev is not None else None
+        if win_ev is None:
+            verdict, cls = "単勝オッズ発売後に判定", "wait"
+        elif place_ev is None:
+            verdict, cls = "複勝オッズ発売後に判定", "wait"
+        elif set_ev >= 1.0 and win_ev >= 1.0 and place_ev >= 1.0:
+            verdict, cls = "単複セット買い", "buy"
+        elif set_ev >= 1.0:
+            verdict, cls = ("単勝寄りで買い" if win_ev >= place_ev else "複勝寄りで買い"), "buy"
+        elif place_ev >= 1.0:
+            verdict, cls = "複勝だけなら買い", "half"
+        elif win_ev >= 1.0:
+            verdict, cls = "単勝だけなら買い", "half"
+        else:
+            verdict, cls = "見送り（期待値100%未満）", "skip"
+        out.append({"e": e, "win_ev": win_ev, "place_ev": place_ev, "set_ev": set_ev,
+                    "verdict": verdict, "cls": cls})
+    out.sort(key=lambda x: -(x["set_ev"] if x["set_ev"] is not None else (x["win_ev"] or 0) * 0.5))
+    return out

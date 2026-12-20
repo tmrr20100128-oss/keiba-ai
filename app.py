@@ -113,6 +113,13 @@ details.dt summary {cursor:pointer; opacity:.7;}
 .pick-odds div {background:rgba(127,127,127,.1); border-radius:8px; padding:4px 2px;}
 .pick-odds span {display:block; font-size:.66rem; opacity:.7;}
 .pick-odds b {font-size:.86rem;}
+.tf {padding:8px 0; border-top:1px dashed rgba(127,127,127,.3);}
+.tf-v {font-size:.7rem; font-weight:800; padding:2px 7px; border-radius:10px; margin-left:auto; white-space:nowrap;}
+.tf-v.buy {background:#16a34a; color:#fff;} .tf-v.half {background:#fde68a; color:#713f12;}
+.tf-v.skip {background:#e5e7eb; color:#555;} .tf-v.wait {background:#dbeafe; color:#1e3a8a;}
+.tf-g {display:grid; grid-template-columns:repeat(3,1fr); gap:4px; margin-top:6px; text-align:center;}
+.tf-g div {background:rgba(127,127,127,.1); border-radius:8px; padding:4px 2px; font-size:.7rem;}
+.tf-g b {display:block; font-size:.86rem;} .tf-g .ok {color:#15803d;}
 .bd-row {display:flex; align-items:center; gap:8px; padding:4px 0; border-bottom:1px solid rgba(127,127,127,.12);}
 .bd-row .tk-combo {flex:1;}
 .bd-p {font-size:.72rem; opacity:.7; width:44px; text-align:right;}
@@ -698,7 +705,29 @@ def pick_row(e, label):
 h0 = evs[0]
 ana_e = next((e for e in pred.evals if e.mark == "☆"), None)
 picks = pick_row(h0, "本命") + (pick_row(ana_e, "穴") if ana_e else "")
-html_block(f"""<div class="kc"><div class="small" style="font-weight:700">🧠 AIの注目馬</div>{picks}
+
+
+def ev_txt(v):
+    if v is None:
+        return "-"
+    return f'<span class="{"ok" if v >= 1.0 else ""}">{v * 100:.0f}%</span>'
+
+
+tf_rows = ""
+for x in model.tanpuku(pred)[:3]:
+    e, h = x["e"], x["e"].horse
+    tf_rows += f"""<div class="tf"><div class="kc-hd">{mk(e.mark)}{num(h.umaban)}<b>{esc(h.name)}</b>
+<span class="tf-v {x['cls']}">{esc(x['verdict'])}</span></div>
+<div class="tf-g"><div>単勝 {esc(h.odds or "-")}倍<b>{ev_txt(x['win_ev'])}</b>勝率{e.p_win * 100:.0f}%</div>
+<div>複勝 {place_str(h)}<b>{ev_txt(x['place_ev'])}</b>3着内{e.p_top3 * 100:.0f}%</div>
+<div>セット<b>{ev_txt(x['set_ev'])}</b>単複同額</div></div></div>"""
+if not tf_rows:
+    tf_rows = '<div class="small" style="padding:6px 0">条件（3着以内40%以上・勝率12%以上）に合う馬はいません。</div>'
+tanpuku_html = (f'<div style="margin-top:10px;border-top:2px solid rgba(127,127,127,.25);padding-top:8px">'
+                f'<div class="small" style="font-weight:700">🎫 単複セット（3着内が固く、頭も狙える馬）</div>{tf_rows}'
+                f'<div class="small" style="margin-top:4px">数字は期待値＝当たる確率×オッズ。100%を超えれば理論上プラスで買い'
+                f'（例：3着内60%で複勝3倍なら180%）。複勝は低いほうのオッズで控えめに計算。確率はAIの推定で、まだ検証中です。</div></div>')
+html_block(f"""<div class="kc"><div class="small" style="font-weight:700">🧠 AIの注目馬</div>{picks}{tanpuku_html}
 <div style="margin-top:8px;font-size:.88rem">{esc(pred.summary)}</div>
 <div class="small" style="margin-top:4px">{esc(pred.pace_comment)}</div></div>""")
 
