@@ -216,12 +216,34 @@ def _summary(df, key, label):
     return g.rename(columns={key: label})[[label, "レース数", "的中レース", "的中率", "投資", "払戻", "回収率"]]
 
 
+@st.cache_data(ttl=600, show_spinner=False)
+def load_auto_records():
+    """自動収集が毎日計算して保存している成績（レース前のオッズで予想→結果と照合）"""
+    import requests
+    out = {}
+    stt = load_status() or {}
+    for d in stt.get("records_days", []):
+        try:
+            r = requests.get(f"{DATA_RAW}/records/{d}.json", timeout=15)
+            if r.status_code == 200:
+                out.update(r.json())
+        except Exception:
+            continue
+    return out
+
+
 def show_record_page(budget, mw):
     st.subheader("📈 AIの成績")
-    st.caption("終わったレースをAIに予想させ、実際の結果と照らし合わせて集計します。"
-               "予想画面で結果の出たレースを見たときも自動で記録されます。")
+    try:
+        auto = load_auto_records()
+    except Exception:
+        auto = {}
+    src = st.radio("表示する成績", ["🤖 自動記録（実戦）", "🧪 自分で集計した分", "すべて"], horizontal=True,
+                   label_visibility="collapsed", key="rec_src")
+    st.caption("🤖 自動記録＝自動収集がレース前に記録したオッズでAIに予想させ、結果と照らし合わせたもの（毎日自動で追加・消えません）。"
+               "🧪 自分で集計した分＝下の「過去の日を集計」や予想画面で記録したもの（サーバーの再起動で消えます）。")
 
-    with st.form("bt"):
+    with st.expander("🧪 過去の日を集計する（手動）"), st.form("bt"):
         d = st.date_input("集計する開催日", value=dt.date.today() - dt.timedelta(days=(dt.date.today().weekday() + 1) % 7 or 7))
         vs = st.multiselect("競馬場（空欄＝全場）", ["札幌", "函館", "福島", "新潟", "東京", "中山", "中京", "京都", "阪神", "小倉"])
         run = st.form_submit_button("この日の成績を集計する（1場あたり約1分）", use_container_width=True)
@@ -234,9 +256,16 @@ def show_record_page(budget, mw):
         except Exception as ex:
             st.error(f"集計できませんでした：{ex}")
 
-    recs = backtest.load_records()
+    local = backtest.load_records()
+    if src.startswith("🤖"):
+        recs = auto
+    elif src.startswith("🧪"):
+        recs = local
+    else:
+        recs = {**local, **auto}
     if not recs:
-        st.info("まだ記録がありません。上で日付を選んで「集計する」を押してください。")
+        st.info("まだ記録がありません。" + ("自動記録は、結果が出たレースから毎日自動で増えていきます（夕方の結果取得のあと）。"
+                                         if src.startswith("🤖") else "上の「過去の日を集計する」から集計してください。"))
         return
     df = pd.DataFrame(list(recs.values()))
     df["date"] = df["date"].astype(str)
@@ -251,10 +280,21 @@ def show_record_page(budget, mw):
     c3.metric("回収率", f"{ret / spent * 100:.0f}%" if spent else "-", f"{ret - spent:+,}円")
     st.caption("的中率＝1点でも当たったレースの割合 ／ 回収率＝払戻 ÷ 投資（100%超えでプラス）")
 
-    t1, t2, t3, t4 = st.tabs(["📅 日別", "🏟 場別", "⭐ 自信度別", "🎫 買い目別"])
+    t1, t2, t5, t3, t4 = st.tabs(["📅 日別", "🏟 場別", "📅×🏟", "⭐ 自信度別", "🎫 買い目別"])
     with t1:
         st.dataframe(_summary(df.sort_values("date", ascending=False), "日付", "日付"),
                      hide_index=True, use_container_width=True)
+    with t5:
+        dfx = df.copy()
+        dfx["日付・場"] = dfx["日付"] + " " + dfx["venue"]
+        st.dataframe(_summary(dfx.sort_values(["date", "venue"], ascending=[False, True]), "日付・場", "日付・場"),
+                     hide_index=True, use_container_width=True)
+        piv = dfx.groupby(["日付", "venue"]).agg(s=("spent", "sum"), r=("ret", "sum")).reset_index()
+        piv["回収率"] = (piv["r"] / piv["s"].where(piv["s"] > 0) * 100).round(0)
+        tab = piv.pivot(index="日付", columns="venue", values="回収率")
+        tab = tab.loc[sorted(tab.index, key=lambda x: dfx.loc[dfx["日付"] == x, "date"].iloc[0], reverse=True)]
+        st.caption("回収率（%）の早見表：行＝日付、列＝競馬場")
+        st.dataframe(tab.apply(lambda col: col.map(lambda v: "-" if pd.isna(v) else f"{v:.0f}%")), use_container_width=True)
     with t2:
         st.dataframe(_summary(df, "venue", "競馬場"), hide_index=True, use_container_width=True)
     with t3:

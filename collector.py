@@ -26,6 +26,7 @@ import requests
 
 import scraper
 import model
+import backtest
 from scraper import RaceInfo, Horse, PastRace
 
 JST = timezone(timedelta(hours=9))
@@ -299,6 +300,75 @@ def cmd_results(date: str) -> int:
 
 
 # ---------------------------------------------------------------- 過去データの取得（学習用）
+RECORD_BUDGET = 3000
+
+
+def latest_snapshot(date: str, rid: str):
+    for code in ("m00", "m30", "m90", "am"):
+        p = os.path.join(DATA_DIR, "odds", date, f"{rid}_{code}.json.gz")
+        if os.path.exists(p):
+            return read_json(p)
+    return None
+
+
+def cmd_records(date: str) -> int:
+    """
+    結果が出たレースを、レース前に記録したオッズ（一番新しいもの）で予想し直して成績を保存（ネットへのアクセスなし）
+    ツールに表示しているのと同じ予想（オッズ重視0.5・予算3000円のフォーメーション）
+    """
+    rdir = os.path.join(DATA_DIR, "results", date)
+    if not os.path.isdir(rdir):
+        return 0
+    rp = path("records", f"{date}.json")
+    recs = read_json(rp) if os.path.exists(rp) else {}
+    pending = [f[:12] for f in sorted(os.listdir(rdir)) if f[:12] not in recs]
+    if not pending:
+        return 0
+    try:
+        races = scraper.get_race_list(date)
+    except Exception:
+        races = []
+    added = 0
+    for rid in pending:
+        result = local_result(date, rid)
+        snap = latest_snapshot(date, rid)
+        ent = load_entries(date, rid)
+        if not result or not snap or ent is None:
+            continue
+        info = dict_to_race(ent["race"])
+        scraper.dedupe_horses(info)
+        nums = [h for h in info.horses if h.umaban]
+        if nums and len(nums) < len(info.horses):
+            info.horses = nums
+        if not all(h.umaban for h in info.horses):
+            continue
+        win, place = snap.get("win", {}), snap.get("place", {})
+        for h in info.horses:
+            h.odds = win.get(str(h.umaban)) or win.get(f"{h.umaban:02d}")
+            p = place.get(str(h.umaban))
+            if p:
+                h.place_lo, h.place_hi = p[0], p[1]
+        info.horses = [h for h in info.horses if h.odds]
+        if len(info.horses) < 3:
+            continue
+        ranked = sorted(info.horses, key=lambda x: x.odds)
+        for i, h in enumerate(ranked, 1):
+            h.popularity = i
+        target = next((r for r in races if r["race_id"] == rid), None)
+        bias = model.bias_for(target, races, lambda x: local_result(date, x)) if target else None
+        pred = model.predict(info, snap.get("trio", {}), snap.get("trifecta", {}), market_weight=0.5,
+                             budget=RECORD_BUDGET, bias=bias,
+                             race_date=datetime.strptime(date, "%Y%m%d").date())
+        rec = backtest.evaluate(pred, result, date, RECORD_BUDGET)
+        rec["odds_bucket"] = snap.get("meta", {}).get("bucket", "")
+        rec["source"] = "auto"
+        recs[rid] = rec
+        added += 1
+    if added:
+        write_json(rp, recs)
+    return added
+
+
 def cmd_jockeys() -> int:
     """集めた過去レース（history）から騎手の成績表を作って stats/jockeys.json に保存（ネットへのアクセスなし）"""
     races = []
@@ -394,6 +464,8 @@ def update_status(job: str, ok: bool, message: str) -> None:
         total += size
     hb = os.path.join(DATA_DIR, "state", "backfill.json")
     st["backfill_cursor"] = read_json(hb).get("cursor") if os.path.exists(hb) else None
+    rd = os.path.join(DATA_DIR, "records")
+    st["records_days"] = sorted(f[:8] for f in os.listdir(rd) if f.endswith(".json")) if os.path.isdir(rd) else []
     st["total_bytes"] = total
     st["warning"] = "データ容量が800MBを超えました。古いオッズ履歴の整理を検討してください。" if total > 800e6 else ""
     st["updated_at"] = now_jst().isoformat(timespec="seconds")
@@ -418,6 +490,15 @@ def main(argv):
             date = arg or today
             n = cmd_results(date)
             msg = f"{date} 結果 {n}件"
+            try:
+                m = cmd_records(date)
+                yd = (datetime.strptime(date, "%Y%m%d") - timedelta(days=1)).strftime("%Y%m%d")
+                m += cmd_records(yd)
+                msg += f"・成績 {m}件"
+            except Exception as ex:
+                msg += f"・成績の計算失敗（{str(ex)[:80]}）"
+        elif job == "records":
+            msg = f"{arg or today} 成績 {cmd_records(arg or today)}件"
         elif job == "hasraces":
             # 今日が開催日なら 0、開催がなければ 3 で終了（ループ実行の判定用）
             races = guard(scraper.get_race_list, arg or today)
