@@ -38,6 +38,9 @@ JOCKEY_TIER2 = ["戸崎", "坂井", "武豊", "松山", "岩田望", "横山武"
 # 予想ロジックの版（自動記録に残して、版ごとに成績を比べられるようにする）
 MODEL_VERSION = "2026-12-21"
 
+# 近走の評価で「着順」と「着差」をどれだけ混ぜるか（着順の割合。残りが着差）。検証で見直す
+PERF_POS_W = 0.35
+
 # 着順以外の重み
 W = dict(
     ability=1.00, aptitude=0.35, pace=0.25, jockey=0.20, gate=0.10,
@@ -257,7 +260,7 @@ def _race_perf(p, cur_level: float) -> Optional[float]:
         ms = pos
     else:
         ms = max(-0.6, min(1.25, 1 - p.margin / 1.6))
-    raw = 0.35 * pos + 0.65 * ms
+    raw = PERF_POS_W * pos + (1 - PERF_POS_W) * ms
     raw += 0.13 * (past_class_level(p.grade, cur_level) - cur_level)
     if p.surface == "障":
         raw -= 0.1
