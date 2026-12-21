@@ -1086,3 +1086,52 @@ def build_jockey_stats(races: list) -> dict:
         d["exp_top3"] = round(d["exp_top3"], 2)
     base = sum(r[2] for r in rows) / len(rows)
     return {"base": round(base, 4), "rides": len(rows), "jockeys": js}
+
+
+
+# ---------------------------------------------------------------- 自分で選んだ馬のチェック（単勝・複勝・ワイド）
+TAKEOUT_WIDE = 0.775
+
+
+def pair_top3_probs(p: list) -> dict:
+    """2頭がそろって3着以内に入る確率 {(i, j): 確率}（i<j はインデックス）"""
+    out = {}
+    for (a, b, c), v in trifecta_probs(p).items():
+        for x, y in ((a, b), (a, c), (b, c)):
+            k = (x, y) if x < y else (y, x)
+            out[k] = out.get(k, 0.0) + v
+    return out
+
+
+def my_bets(pred: "Prediction", picks: list, wide_odds: dict) -> dict:
+    """
+    picks: 選んだ馬番のリスト。wide_odds: {(小, 大): (下限, 上限)}
+    return {"horses": [...], "wides": [...]}  期待値は オッズの下限 × 確率（控えめ）
+    """
+    evals = pred.evals
+    idx = {e.horse.umaban: i for i, e in enumerate(evals)}
+    pair_ai = pair_top3_probs([e.p_win for e in evals])
+    pair_mk = pair_top3_probs([e.p_market for e in evals])
+    horses = []
+    for u in picks:
+        if u not in idx:
+            continue
+        e = evals[idx[u]]
+        h = e.horse
+        horses.append({
+            "e": e, "win_ev": e.p_win * h.odds if h.odds else None,
+            "place_ev": e.p_top3 * h.place_lo if h.place_lo else None,
+        })
+    wides = []
+    us = [u for u in picks if u in idx]
+    for i in range(len(us)):
+        for j in range(i + 1, len(us)):
+            a, b = sorted((us[i], us[j]))
+            ia, ib = sorted((idx[a], idx[b]))
+            pr = pair_ai.get((ia, ib), 0.0)
+            o = wide_odds.get((a, b))
+            est = o is None
+            lo, hi = o if o else (round(TAKEOUT_WIDE / max(pair_mk.get((ia, ib), 1e-6), 1e-6), 1),) * 2
+            wides.append({"pair": (a, b), "prob": pr, "lo": lo, "hi": hi, "est": est, "ev": pr * lo})
+    wides.sort(key=lambda w: -w["ev"])
+    return {"horses": horses, "wides": wides}

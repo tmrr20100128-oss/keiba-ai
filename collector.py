@@ -206,13 +206,17 @@ def cmd_odds(date: str) -> int:
             continue
         _, trio = guard(scraper.get_odds, rid, 7)
         place = {str(k): list(v) for k, v in guard(scraper.get_place_odds, rid).items()}
+        wide = {}
+        if b != "朝":
+            _, w = guard(scraper.get_wide_odds, rid)
+            wide = {f"{x:02d}{y:02d}": list(v) for (x, y), v in w.items()}
         tri = {}
         if b in ("30分前", "直前"):
             _, tri = guard(scraper.get_odds, rid, 8)
         fetched = now_jst()
         snap = {"meta": {**meta(), "bucket": b, "post_time": post.isoformat(timespec="minutes"),
                          "minutes_to_post": round((post - fetched).total_seconds() / 60, 1), "status": status},
-                "win": win, "place": place, "trio": trio, "trifecta": tri}
+                "win": win, "place": place, "wide": wide, "trio": trio, "trifecta": tri}
         if (post - fetched).total_seconds() < 0:
             log_issue(date, "取得時刻が発走後", rid, b)
             snap["meta"]["after_post"] = True

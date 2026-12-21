@@ -498,6 +498,26 @@ def get_place_odds(race_id: str) -> dict:
     return out
 
 
+def get_wide_odds(race_id: str) -> tuple[str, dict]:
+    """ワイドのオッズ (status, {(小さい馬番, 大きい馬番): (下限, 上限)})。発売前・制限中は空"""
+    url = f"{BASE}/api/api_get_jra_odds.html?race_id={race_id}&type=5&action=update"
+    try:
+        data = json.loads(_get(url, ttl=60).decode("utf-8", "replace"))
+    except Exception:
+        return "NG", {}
+    status = data.get("status", "NG")
+    d = data.get("data")
+    if not isinstance(d, dict) or status in ("yoso", "NG", "limit"):
+        return status, {}
+    out = {}
+    for k, v in (d.get("odds", {}).get("5", {}) or {}).items():
+        if len(k) == 4 and k.isdigit() and isinstance(v, list) and len(v) >= 2:
+            lo, hi = _num(v[0]), _num(v[1])
+            if lo and lo > 0:
+                out[tuple(sorted((int(k[:2]), int(k[2:]))))] = (lo, hi or lo)
+    return status, out
+
+
 def get_race(race_id: str, with_combo_odds: bool = True, light: bool = False) -> tuple[RaceInfo, dict, dict]:
     """
     レースの全データ取得

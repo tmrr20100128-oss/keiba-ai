@@ -120,6 +120,7 @@ details.dt summary {cursor:pointer; opacity:.7;}
 .tf-g {display:grid; grid-template-columns:repeat(3,1fr); gap:4px; margin-top:6px; text-align:center;}
 .tf-g div {background:rgba(127,127,127,.1); border-radius:8px; padding:4px 2px; font-size:.7rem;}
 .tf-g b {display:block; font-size:.86rem;} .tf-g .ok {color:#15803d;}
+.bd-row .ok {color:#15803d;} .bd-row.hit {background:rgba(250,204,21,.25); border-radius:6px;}
 .bd-row {display:flex; align-items:center; gap:8px; padding:4px 0; border-bottom:1px solid rgba(127,127,127,.12);}
 .bd-row .tk-combo {flex:1;}
 .bd-p {font-size:.72rem; opacity:.7; width:44px; text-align:right;}
@@ -763,12 +764,14 @@ if len(info.horses) < 3:
     st.stop()
 
 saved_label = ""
+saved_wide = None
 if info.odds_status in ("limit", "NG") and all(h.umaban for h in info.horses):
     snap, saved_label = load_saved_odds(date.strftime("%Y%m%d"), race_id)
     if snap:
         s_trio, s_tri = apply_saved_odds(info, snap)
         trio_odds, tri_odds = trio_odds or s_trio, tri_odds or s_tri
         info.odds_status = "saved"
+        saved_wide = {tuple(sorted((int(k[:2]), int(k[2:])))): tuple(v[:2]) for k, v in (snap.get("wide") or {}).items()}
         saved_time = (snap.get("meta", {}).get("fetched_at") or "")[11:16]
 
 bias = model.bias_for(r0, races, fetch_result_cached)
@@ -905,7 +908,7 @@ html_block(f"""<div class="kc"><div class="small" style="font-weight:700">🧠 A
 <div style="margin-top:8px;font-size:.88rem">{esc(pred.summary)}</div>
 <div class="small" style="margin-top:4px">{esc(pred.pace_comment)}</div></div>""")
 
-tab1, tab2, tab3, tab4 = st.tabs(["🐎 出走馬", "🎯 買い目", "📊 分析", "📘 使い方"])
+tab1, tab2, tab_my, tab3, tab4 = st.tabs(["🐎 出走馬", "🎯 買い目", "🙋 マイ馬券", "📊 分析", "📘 使い方"])
 
 # ---------------------------------------------------------------- 出走馬
 with tab1:
@@ -1072,6 +1075,64 @@ with tab3:
                "条件変化＝距離短縮・回り・季節と馬体重・騎手の乗り替わり（試験導入）、今日の馬場＝同じ日の前のレースの傾向。")
 
 # ---------------------------------------------------------------- 使い方
+with tab_my:
+    st.markdown("**自分で選んだ馬を、単勝・複勝・ワイドでチェック**")
+    st.caption("気になる馬を選ぶと、それぞれの当たる確率・オッズ・期待値（確率×オッズ）を出します。"
+               "期待値100%超えが理論上お得。ワイド＝選んだ2頭がそろって3着以内なら当たり。")
+    by_name = {f"{e.horse.umaban} {e.horse.name}": e.horse.umaban
+               for e in sorted(pred.evals, key=lambda e: e.horse.umaban or 99)}
+    picked = st.multiselect("馬を選ぶ（2〜6頭くらい）", list(by_name), key=f"my_{race_id}",
+                            placeholder="タップして馬を選ぶ")
+    if not picked:
+        st.info("上で馬を選んでください。")
+    else:
+        if saved_wide is not None:
+            wide_odds = saved_wide
+        elif info.odds_status in ("yoso", "NG", "limit", ""):
+            wide_odds = {}
+        else:
+            try:
+                _, wide_odds = scraper.get_wide_odds(race_id)
+            except Exception:
+                wide_odds = {}
+        mb = model.my_bets(pred, [by_name[p] for p in picked], wide_odds)
+
+        def ev_cell(v):
+            if v is None:
+                return "-"
+            return f'<b class="{"ok" if v >= 1.0 else ""}">{v * 100:.0f}%</b>'
+
+        hit_pay = (result or {}).get("payouts", {}) if result else {}
+        cards = ""
+        for x in mb["horses"]:
+            e, h = x["e"], x["e"].horse
+            res_tag = ""
+            if result and h.umaban in rank_of:
+                res_tag = f'<span class="res">{esc(rank_of[h.umaban])}着</span>'
+            cards += (f'<div class="tf"><div class="kc-hd">{mk(e.mark) if e.mark else ""}{num(h.umaban)}<b>{esc(h.name)}</b>{res_tag}</div>'
+                      f'<div class="tf-g"><div>単勝 {esc(h.odds or "-")}倍{ev_cell(x["win_ev"])}勝つ確率{e.p_win * 100:.0f}%</div>'
+                      f'<div>複勝 {place_str(h)}{ev_cell(x["place_ev"])}3着内{e.p_top3 * 100:.0f}%</div>'
+                      f'<div>AI指数<b>{e.idx_ai:.0f}</b>AI評価{sorted(pred.evals, key=lambda z: -z.p_win).index(e) + 1}番手</div></div></div>')
+        html_block(f'<div class="kc"><div class="small" style="font-weight:700">🎫 単勝・複勝</div>{cards}</div>')
+
+        if len(mb["wides"]):
+            wide_win = {tuple(sorted(c)) for c, _ in hit_pay.get("ワイド", [])}
+            rows = ""
+            for w in mb["wides"]:
+                a_, b_ = w["pair"]
+                odds_t = f'{w["lo"]:.1f}〜{w["hi"]:.1f}倍' if not w["est"] else f'{w["lo"]:.1f}倍*'
+                hit = (a_, b_) in wide_win
+                rows += (f'<div class="bd-row{" hit" if hit else ""}"><span class="tk-combo">{num(a_)}<span class="ar">-</span>{num(b_)}</span>'
+                         f'<span class="bd-p">{w["prob"] * 100:.1f}%</span><span class="bd-o">{odds_t}</span>'
+                         f'<span class="bd-o">{ev_cell(w["ev"])}{" 🎯" if hit else ""}</span></div>')
+            html_block(f'<div class="kc"><div class="small" style="font-weight:700">🤝 ワイド（期待値の高い順）</div>'
+                       f'<div class="small">組み合わせ ／ 2頭とも3着以内の確率 ／ オッズ ／ 期待値</div>{rows}</div>')
+            if any(w["est"] for w in mb["wides"]):
+                st.caption("＊＝ワイドのオッズがまだ取れないので、人気から推定した目安です。発売後（前日の夕方ごろ〜）に実際のオッズになります。")
+        else:
+            st.caption("ワイドは2頭以上選ぶと出ます。")
+        st.caption("期待値の計算は控えめ（オッズの下限を使用）。確率はAIの推定で、まだ検証中です。買うかどうかは、楽しめる金額で自分で決めてください。")
+
 with tab4:
     st.markdown("""
 ### はじめての人へ
