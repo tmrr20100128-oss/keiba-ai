@@ -15,7 +15,7 @@ import model
 
 RECORD_FILE = os.path.join(os.path.dirname(os.path.abspath(__file__)), "records.json")
 # 買い目の種類（フォーメーション単位）
-GROUPS = [("fuku", "◎の複勝"), ("main", "三連単 本線"), ("rival", "三連単 対抗"),
+GROUPS = [("fuku", "◎の複勝"), ("ana_fuku", "☆の複勝"), ("main", "三連単 本線"), ("rival", "三連単 対抗"),
           ("trio", "三連複 本線"), ("ana", "三連複 穴")]
 
 
@@ -55,6 +55,11 @@ def evaluate(pred, result, date_str: str, budget: int = 3000) -> dict:
     order = {o["umaban"]: o["rank"] for o in result["order"]}
     hon = max(pred.evals, key=lambda e: e.p_win)
     rec["honmei_rank"] = order.get(hon.horse.umaban, "-")
+    favs = [e for e in pred.evals if e.horse.odds]
+    if favs:
+        fav = min(favs, key=lambda e: e.horse.odds)
+        rec["fav_rank"] = order.get(fav.horse.umaban, "-")
+    rec["model_version"] = getattr(model, "MODEL_VERSION", "")
     return rec
 
 

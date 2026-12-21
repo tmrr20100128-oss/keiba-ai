@@ -35,6 +35,9 @@ JOCKEY_TIER2 = ["戸崎", "坂井", "武豊", "松山", "岩田望", "横山武"
                 "北村友", "佐々木", "団野", "菅原明", "横山和", "岩田康", "池添", "幸",
                 "田口", "丹内", "津村", "三浦", "吉田隼", "浜中", "藤岡佑"]
 
+# 予想ロジックの版（自動記録に残して、版ごとに成績を比べられるようにする）
+MODEL_VERSION = "2026-12-21"
+
 # 着順以外の重み
 W = dict(
     ability=1.00, aptitude=0.35, pace=0.25, jockey=0.20, gate=0.10,
@@ -888,7 +891,17 @@ def build_formations(pred: "Prediction", trio_odds: dict, tri_odds: dict, budget
                      e_hon.p_top3 * lo if lo else 0.0, lo, hi, lo is None,
                      per=100, note="選んだ1頭が3着以内なら当たり。はじめての人向け")
     fuku.rank = "S" if e_hon.p_top3 >= 0.6 else ("A" if e_hon.p_top3 >= 0.45 else "B")
-    return [fuku] + forms
+    out = [fuku]
+    # 穴：☆の複勝（人気薄が3着以内に来れば、少ない金額でもそこそこの配当）
+    if ana:
+        e_ana = next(e for e in evals if e.horse.umaban == ana[0])
+        alo, ahi = e_ana.horse.place_lo, e_ana.horse.place_hi
+        af = Formation("ana_fuku", "☆の複勝", "複勝", [[ana[0]]], [(ana[0],)], e_ana.p_top3,
+                       e_ana.p_top3 * alo if alo else 0.0, alo, ahi, alo is None,
+                       per=100, note="穴馬が3着以内なら当たり。当たる確率は低めだが配当は大きめ")
+        af.rank = "A" if (alo and e_ana.p_top3 * alo >= 1.1) else "B"
+        out.append(af)
+    return out + forms
 
 
 def formation_hit(f: Formation, result: dict):

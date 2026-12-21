@@ -27,6 +27,7 @@ import requests
 import scraper
 import model
 import backtest
+import validate
 from scraper import RaceInfo, Horse, PastRace
 
 JST = timezone(timedelta(hours=9))
@@ -369,6 +370,15 @@ def cmd_records(date: str) -> int:
     return added
 
 
+def cmd_validate() -> int:
+    """過去レースで予想の要素ごとの効き目を確かめて stats/validation.json に保存（ネットへのアクセスなし）"""
+    out = validate.run(DATA_DIR, read_json, dict_to_race)
+    out["model_version"] = model.MODEL_VERSION
+    out["updated_at"] = now_jst().isoformat(timespec="seconds")
+    write_json(path("stats", "validation.json"), out)
+    return out.get("races", 0)
+
+
 def cmd_jockeys() -> int:
     """集めた過去レース（history）から騎手の成績表を作って stats/jockeys.json に保存（ネットへのアクセスなし）"""
     races = []
@@ -511,6 +521,12 @@ def main(argv):
                 msg += f"・騎手成績 {cmd_jockeys()}人"
             except Exception as ex:
                 msg += f"・騎手成績の更新失敗（{str(ex)[:80]}）"
+            try:
+                msg += f"・検証 {cmd_validate()}R"
+            except Exception as ex:
+                msg += f"・検証の失敗（{str(ex)[:80]}）"
+        elif job == "validate":
+            msg = f"検証 {cmd_validate()}R"
         elif job == "jockeys":
             msg = f"騎手成績 {cmd_jockeys()}人"
         else:

@@ -272,6 +272,14 @@ def show_record_page(budget, mw):
     _d = pd.to_datetime(df["date"], format="%Y%m%d")
     df["日付"] = _d.dt.strftime("%m/%d") + "(" + _d.dt.weekday.map(lambda w: "月火水木金土日"[w]) + ")"
     df["hit"] = df["hit"].astype(bool)
+    if "model_version" in df:
+        df["model_version"] = df["model_version"].fillna("").replace("", "（版の記録なし）")
+        vers = sorted(df["model_version"].unique(), reverse=True)
+        if len(vers) > 1:
+            pick = st.selectbox("予想の版で絞る", ["すべての版"] + vers, key="rec_ver",
+                                help="予想ロジックを変えた日が版になります。版ごとに成績を比べられます。")
+            if pick != "すべての版":
+                df = df[df["model_version"] == pick]
 
     spent, ret = int(df["spent"].sum()), int(df["ret"].sum())
     c1, c2, c3 = st.columns(3)
@@ -312,11 +320,27 @@ def show_record_page(budget, mw):
                          "回収率": f"{rt / sp * 100:.0f}%" if sp else "-"})
         st.dataframe(pd.DataFrame(rows), hide_index=True, use_container_width=True)
         if "honmei_rank" in df:
-            r = df["honmei_rank"].astype(str)
-            n = len(r)
-            st.markdown(f"**◎本命の成績**　勝率 {(r == '1').sum() / n * 100:.0f}% ／ "
-                        f"連対率 {r.isin(['1', '2']).sum() / n * 100:.0f}% ／ "
-                        f"複勝率 {r.isin(['1', '2', '3']).sum() / n * 100:.0f}%")
+            def rates(col):
+                r = df[col].dropna().astype(str)
+                r = r[r != "-"]
+                n = len(r)
+                if not n:
+                    return None
+                return {"勝率": f"{(r == '1').sum() / n * 100:.0f}%",
+                        "連対率": f"{r.isin(['1', '2']).sum() / n * 100:.0f}%",
+                        "複勝率（3着内）": f"{r.isin(['1', '2', '3']).sum() / n * 100:.0f}%", "レース数": n}
+            comp = []
+            h = rates("honmei_rank")
+            if h:
+                comp.append({"": "AIの◎本命", **h})
+            if "fav_rank" in df:
+                f_ = rates("fav_rank")
+                if f_:
+                    comp.append({"": "1番人気", **f_})
+            if comp:
+                st.markdown("**◎本命 vs 1番人気**")
+                st.dataframe(pd.DataFrame(comp), hide_index=True, use_container_width=True)
+                st.caption("1番人気＝世間の本命。◎の数字がこれを上回れば、AIが世間より見る目があるということ。")
 
     with st.expander("レースごとの明細"):
         det = df.sort_values(["date", "venue", "race_no"], ascending=[False, True, True])
@@ -450,10 +474,41 @@ def show_status_page():
     need = 3000
     st.progress(min(hist / need, 1.0), text=f"機械学習の試験開始まで：{hist:,} / {need:,} レース")
     st.markdown("**モデル**：現行モデル（ルールベース＋市場ブレンド）で運用中。機械学習はデータが貯まってから試験を始めます。")
+    show_validation()
     if s.get("errors"):
         with st.expander(f"⚠️ エラー履歴（{len(s['errors'])}件）"):
             st.dataframe(pd.DataFrame(s["errors"]), hide_index=True, use_container_width=True)
     st.caption(f"最終更新：{s.get('updated_at', '')[:16].replace('T', ' ')}")
+
+
+@st.cache_data(ttl=1800, show_spinner=False)
+def load_validation():
+    import requests
+    try:
+        r = requests.get(f"{DATA_RAW}/stats/validation.json", timeout=15)
+        return r.json() if r.status_code == 200 else {}
+    except Exception:
+        return {}
+
+
+def show_validation():
+    v = load_validation()
+    st.markdown("##### 🔬 予想の要素の検証（過去データ）")
+    if not v.get("rows"):
+        st.caption("まだ検証結果がありません。毎晩の過去データ集めのあとに自動で更新されます。")
+        return
+    st.caption(f"{v['from']}〜{v['to']}の{v['races']}レース（{v['days']}日分）で、予想の要素を1つずつ外して比べた結果。"
+               f"オッズを使わないAI単独の評価です。対数損失は低いほど良い。"
+               f"「差」がマイナス＝外すと良くなる。（更新 {v.get('updated_at', '')[:16].replace('T', ' ')}）")
+    df = pd.DataFrame(v["rows"])
+    cols = [c for c in ["版", "◎勝率", "◎3着内率", "対数損失", "差（外した版−今）", "判定"] if c in df]
+    st.dataframe(df[cols], hide_index=True, use_container_width=True)
+    fav = v.get("favorite", {})
+    if fav.get("レース数"):
+        st.caption(f"参考：1番人気（確定オッズ）の勝率 {fav['勝率']}%・3着内率 {fav['3着内率']}%"
+                   f"（AI単独はオッズを見ないので、1番人気より低くて普通です）")
+    if v.get("races", 0) < 1000:
+        st.caption("※ まだレース数が少ないので、「はっきりしない」が多くて当然です。数千レースで確かな判断ができます。")
 
 
 @st.cache_data(ttl=600, show_spinner=False)
@@ -959,6 +1014,11 @@ with tab2:
                 f'<div class="fm-tt">{title}</div><div class="fm-amt">{amt}</div></div>{rows}'
                 f'<div class="fm-meta">{meta}</div>{inner}</div>')
 
+    real_evs = [f.ev for f in forms if not f.odds_estimated and f.odds_lo]
+    if real_evs and max(real_evs) < 1.0:
+        html_block('<div class="kc" style="border-color:#f59e0b"><b>🤔 見送りも選択肢</b><div class="small">'
+                   'このレースは、期待値が100%を超える買い目がありません（オッズの割にお得な目がない）。'
+                   '無理に買わずに見送るか、買うなら少額で楽しむのがおすすめです。</div></div>')
     html_block("".join(form_html(f) for f in forms))
     total = sum(f.total for f in forms)
     html_block(f'<div class="kc" style="text-align:center;font-weight:800">合計 {total:,}円'
