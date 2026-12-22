@@ -11,6 +11,7 @@ import streamlit as st
 
 import scraper
 import model
+import viz
 import backtest
 
 # 自動収集データの置き場所（GitHub の data ブランチ）
@@ -908,7 +909,7 @@ html_block(f"""<div class="kc"><div class="small" style="font-weight:700">🧠 A
 <div style="margin-top:8px;font-size:.88rem">{esc(pred.summary)}</div>
 <div class="small" style="margin-top:4px">{esc(pred.pace_comment)}</div></div>""")
 
-tab1, tab2, tab_my, tab3, tab4 = st.tabs(["🐎 出走馬", "🎯 買い目", "🙋 マイ馬券", "📊 分析", "📘 使い方"])
+tab1, tab2, tab_g, tab_my, tab3, tab4 = st.tabs(["🐎 出走馬", "🎯 買い目", "📈 グラフ", "🙋 マイ馬券", "📊 分析", "📘 使い方"])
 
 # ---------------------------------------------------------------- 出走馬
 with tab1:
@@ -1075,6 +1076,20 @@ with tab3:
                "条件変化＝距離短縮・回り・季節と馬体重・騎手の乗り替わり（試験導入）、今日の馬場＝同じ日の前のレースの傾向。")
 
 # ---------------------------------------------------------------- 使い方
+with tab_g:
+    vrows = viz.score_table(pred)
+    html_block(f'<div class="kc">{viz.ranking_html(vrows, num)}</div>')
+    opts = [f"{r['e'].horse.umaban} {r['e'].horse.name}" for r in vrows]
+    pick = st.selectbox("レーダーチャートで見る馬", opts, index=0, key=f"vz_{race_id}")
+    pi = opts.index(pick)
+    html_block(f'<div class="kc">{viz.horse_html(vrows[pi], num, pi + 1)}</div>')
+    html_block(f'<div class="kc">{viz.pie_html(pred)}</div>')
+    bx = viz.box_html(pred)
+    if bx:
+        html_block(f'<div class="kc">{bx}</div>')
+    st.caption("総合点はAIだけの評価（オッズは使わない）。勝率の円グラフはオッズも混ぜた値なので、順番が違うことがあります。"
+               "点数はこのレースのメンバーの中での比較です（別のレースの点数とは比べられません）。")
+
 with tab_my:
     st.markdown("**自分で選んだ馬を、単勝・複勝・ワイドでチェック**")
     st.caption("気になる馬を選ぶと、それぞれの当たる確率・オッズ・期待値（確率×オッズ）を出します。"
