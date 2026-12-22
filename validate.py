@@ -75,7 +75,8 @@ def run(data_dir: str, read_json, dict_to_race) -> dict:
     variants = ([("現在の予想", None)] + [(f"{LABEL[k]}なし", k) for k in LABEL]
                 + [("騎手成績表なし（騎手ランクだけ）", "jstats")]
                 + [("近走を着順だけで評価", "pos:1.0"), ("近走を着順7：着差3", "pos:0.7"),
-                   ("近走を着順2：着差8", "pos:0.2"), ("近走を着差だけで評価", "pos:0.0")])
+                   ("近走を着順2：着差8", "pos:0.2"), ("近走を着差だけで評価", "pos:0.0")]
+                + [("道悪の得意不得意を加えた版", "add:going"), ("回りの苦手×外枠を加えた版", "add:turngate")])
     acc = {name: {"n": 0, "win": 0, "top3": 0, "ll": {k: 0.0 for k in KS},
                   "h": {"前半": [0, 0, 0], "後半": [0, 0, 0]}, "per": []} for name, _ in variants}
     fav = {"n": 0, "win": 0, "top3": 0}
@@ -126,6 +127,8 @@ def run(data_dir: str, read_json, dict_to_race) -> dict:
                     model.JOCKEY_STATS = {}
                 elif key and key.startswith("pos:"):
                     model.PERF_POS_W = float(key[4:])
+                elif key and key.startswith("add:"):
+                    model.W[key[4:]] = 0.6
                 elif key:
                     model.W[key] = 0.0
                 evs = model.evaluate(info, 0.0, bias=bias, race_date=rdate)
@@ -184,7 +187,7 @@ def run(data_dir: str, read_json, dict_to_race) -> dict:
             halves.append(sum(ds) / len(ds) if ds else 0.0)
         r["差（外した版−今）"] = round(mean, 4)
         r["標準誤差"] = round(se, 4)
-        change = "近走を" in r["版"]
+        change = "近走を" in r["版"] or "加えた版" in r["版"]
         if se > 0 and mean < -2 * se and all(h < 0 for h in halves):
             r["判定"] = "こちらのほうが良い" if change else "逆効果の疑い（外すと良くなる）"
         elif se > 0 and mean > 2 * se and all(h > 0 for h in halves):

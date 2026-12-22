@@ -45,6 +45,8 @@ PERF_POS_W = 0.35
 W = dict(
     ability=1.00, aptitude=0.35, pace=0.25, jockey=0.20, gate=0.10,
     weight=0.10, freshness=0.20, age=0.10, last3f=0.25,
+    going=0.0,    # 道悪の得意不得意（今は表示だけ＝0。検証で効けば重みを付ける）
+    turngate=0.0, # 回りが苦手な馬の外枠（今は表示だけ＝0）
     extra=0.50,   # 試験導入のファクター（距離変化・回り・季節・乗り替わり）。機械学習の検証で見直す
     bias=0.60,    # 今日の馬場傾向
 )
@@ -205,6 +207,11 @@ class HorseEval:
     idx_ai: float = 0.0           # AI指数：能力指数に今回の条件（適性・展開・騎手など）を加えたもの
     past_idx: list = field(default_factory=list)   # 近走ごとの走破指数（近い順、無いレースは None）
     # スタートの特徴（今は表示だけ。予想には入れていない）
+    going_fit: float = 0.0        # 道悪（重・不良）での走りが良馬場より良いほど＋（表示だけ）
+    going_runs: int = 0           # 道悪で走ったレース数
+    wet_today: bool = False       # 今回が稍重〜不良か
+    turn_diff: Optional[float] = None   # 今回の回りでの成績−反対回りでの成績（＋で得意）
+    turngate: float = 0.0         # 回りが苦手で外枠ならマイナス（表示だけ）
     late_starts: int = 0          # 出遅れたと思われるレース数
     makuri: int = 0               # 道中で大きく位置を上げたレース数
     start_runs: int = 0           # 判定に使えたレース数
@@ -439,6 +446,7 @@ def evaluate(info: RaceInfo, market_weight: float = 0.5, bias: Optional[dict] = 
             other = [v for v in other if v is not None]
             if len(same) >= 2 and len(other) >= 2:
                 diff = sum(same) / len(same) - sum(other) / len(other)
+                e.turn_diff = diff
                 x += max(-0.15, min(0.15, diff * 0.3))
                 if diff >= 0.25:
                     e.comments.append(f"{d_now}回りが得意")
@@ -470,6 +478,21 @@ def evaluate(info: RaceInfo, market_weight: float = 0.5, bias: Optional[dict] = 
             elif b <= -0.12:
                 e.comments.append(f"今日の馬場傾向（{bias['text']}）には合わない")
 
+        # 12) 表示だけ（検証中）：道悪の得意不得意・回りの苦手×外枠
+        g_now = (info.going or "")[:1]
+        e.wet_today = g_now in ("稍", "重", "不")
+        heavy = [v for v in (_race_perf(p, cur) for p in h.past if p.going in ("重", "不") and p.surface == info.surface)
+                 if v is not None]
+        good = [v for v in (_race_perf(p, cur) for p in h.past if p.going == "良" and p.surface == info.surface)
+                if v is not None]
+        e.going_runs = len(heavy)
+        if heavy and good:
+            e.going_fit = max(-0.2, min(0.2, (sum(heavy) / len(heavy) - sum(good) / len(good)) * 0.5))
+        if e.turn_diff is not None and e.turn_diff <= -0.2 and h.umaban and n >= 10:
+            rel_gate = (h.umaban - 1) / max(n - 1, 1)
+            if rel_gate >= 0.6:
+                e.turngate = max(-0.2, e.turn_diff * 0.3)
+
         evals.append(e)
 
     # --- データなし（新馬など）は平均-αで補完
@@ -484,7 +507,9 @@ def evaluate(info: RaceInfo, market_weight: float = 0.5, bias: Optional[dict] = 
         e.total = (W["ability"] * e.ability + W["aptitude"] * e.aptitude + W["pace"] * e.pace
                    + W["jockey"] * e.jockey + W["gate"] * e.gate + W["weight"] * e.weight
                    + W["freshness"] * e.freshness + W["age"] * e.age + W["last3f"] * e.last3f
-                   + W["extra"] * e.extra + W["bias"] * e.bias)
+                   + W["extra"] * e.extra + W["bias"] * e.bias
+                   + W.get("going", 0.0) * (e.going_fit if e.wet_today else 0.0)
+                   + W.get("turngate", 0.0) * e.turngate)
 
     # --- 市場勝率（人気薄の過大評価を補正）
     inv = [(1 / e.horse.odds) ** 1.12 if e.horse.odds else None for e in evals]

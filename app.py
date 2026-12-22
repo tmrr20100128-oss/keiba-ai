@@ -18,11 +18,35 @@ import backtest
 DATA_REPO = "tmrr20100128-oss/keiba-ai"
 DATA_RAW = f"https://raw.githubusercontent.com/{DATA_REPO}/data"
 
-st.set_page_config(page_title="競馬AI予想", page_icon="🏇", layout="wide")
+st.set_page_config(page_title="馬LABO｜AI競馬予想", page_icon="🐎", layout="wide")
 
 st.markdown("""
 <style>
-.block-container {padding-top: 1rem; padding-bottom: 3rem; max-width: 820px;}
+.block-container {padding-top: .8rem; padding-bottom: 3rem; max-width: 820px;}
+/* 馬LABO ヘッダー */
+.ul-hero {position:relative; overflow:hidden; border-radius:18px; padding:16px 18px 14px; margin:2px 0 10px; min-height:128px;
+  background: radial-gradient(120% 140% at 100% 0%, #3b2f8f 0%, #1a1650 45%, #0b1026 100%);
+  box-shadow: 0 6px 18px rgba(11,16,38,.35); color:#fff;}
+.ul-hero::before {content:""; position:absolute; inset:auto -10% -38px -10%; height:70px;
+  background: repeating-linear-gradient(90deg, rgba(232,194,106,.0) 0 18px, rgba(232,194,106,.10) 18px 20px);
+  transform: perspective(120px) rotateX(55deg); transform-origin:bottom;}
+.ul-horse {position:absolute; right:-6px; bottom:-2px; width:52%; max-width:260px; opacity:.97; z-index:0;
+  filter: drop-shadow(0 4px 10px rgba(232,194,106,.25));}
+.ul-title {position:relative; z-index:1; font-size:2.1rem; font-weight:900; letter-spacing:.04em; line-height:1.05;
+  font-family:"Hiragino Sans","Noto Sans JP",sans-serif;}
+.ul-title .lb {background:linear-gradient(90deg,#f6d98b,#e8b04a); -webkit-background-clip:text; background-clip:text; color:transparent;}
+.ul-title .br {color:#e8c26a; font-weight:700; font-size:1.6rem; vertical-align:.12em; margin:0 2px;}
+.ul-sub {position:relative; z-index:1; font-size:.7rem; letter-spacing:.12em; color:#c7c3ff; margin-top:6px; max-width:58%; line-height:1.5;}
+.ul-tags {position:relative; z-index:1; display:flex; gap:5px; margin-top:10px; flex-wrap:wrap; max-width:62%;}
+.ul-tags span {font-size:.66rem; padding:2px 8px; border-radius:999px; border:1px solid rgba(232,194,106,.5); color:#f3dfa8;
+  background:rgba(232,194,106,.08); white-space:nowrap;}
+/* メニュー（ラジオ）をボタン風に */
+div[role="radiogroup"] {gap:6px !important; flex-wrap:wrap;}
+div[role="radiogroup"] > label {border:1px solid rgba(127,127,127,.3); border-radius:999px; padding:4px 12px 4px 8px !important;
+  background:rgba(127,127,127,.06); margin:0 !important;}
+div[role="radiogroup"] > label:has(input:checked) {background:#1a1650; border-color:#1a1650; color:#fff;}
+div[role="radiogroup"] > label:has(input:checked) p {color:#fff !important; font-weight:700;}
+.ul-foot {text-align:center; font-size:.7rem; opacity:.55; margin-top:28px; letter-spacing:.12em;}
 h1 {font-size: 1.45rem !important; margin-bottom: 0 !important;}
 /* カード */
 .kc {border:1px solid rgba(127,127,127,.22); border-radius:14px; padding:12px 14px; margin:8px 0;
@@ -678,7 +702,16 @@ def race_state(r, date) -> str:
 
 
 # ---------------------------------------------------------------- 画面
-st.title("🏇 競馬AI予想")
+# オリジナルの馬の顔エンブレム（金のたてがみ、紺の線）
+HORSE_SVG = """<svg class="ul-horse" viewBox="30 0 210 158" xmlns="http://www.w3.org/2000/svg">
+<defs><linearGradient id="ulg" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#f6d98b"/><stop offset="1" stop-color="#d9a441"/></linearGradient></defs>
+<g fill="url(#ulg)"><path d="M124.0,28.0 C122.0,23.7 126.8,16.7 126.0,16.0 C125.2,15.3 121.3,24.2 119.0,24.0 C116.7,23.8 114.2,14.3 112.0,15.0 C109.8,15.7 108.3,24.5 106.0,28.0 C103.7,31.5 101.7,32.3 98.0,36.0 C94.3,39.7 89.0,45.3 84.0,50.0 C79.0,54.7 73.0,59.7 68.0,64.0 C63.0,68.3 58.2,72.3 54.0,76.0 C49.8,79.7 45.5,83.0 43.0,86.0 C40.5,89.0 39.2,91.5 39.0,94.0 C38.8,96.5 40.2,99.2 42.0,101.0 C43.8,102.8 47.0,104.5 50.0,105.0 C53.0,105.5 56.7,104.7 60.0,104.0 C63.3,103.3 66.7,101.0 70.0,101.0 C73.3,101.0 76.3,103.7 80.0,104.0 C83.7,104.3 88.3,104.3 92.0,103.0 C95.7,101.7 99.3,97.8 102.0,96.0 C104.7,94.2 105.7,90.7 108.0,92.0 C110.3,93.3 113.7,98.7 116.0,104.0 C118.3,109.3 120.3,115.3 122.0,124.0 C123.7,132.7 116.0,150.7 126.0,156.0 C136.0,161.3 173.7,161.3 182.0,156.0 C190.3,150.7 179.0,135.0 176.0,124.0 C173.0,113.0 168.3,100.3 164.0,90.0 C159.7,79.7 154.3,70.0 150.0,62.0 C145.7,54.0 142.3,47.7 138.0,42.0 C133.7,36.3 126.0,32.3 124.0,28.0 Z"/><path d="M125.8,34.8 C129.9,35.8 139.3,28.6 146.5,27.4 C153.7,26.3 160.9,26.3 169.1,27.8 C177.3,29.2 188.2,35.8 195.7,36.3 C203.2,36.8 211.1,31.9 214.2,30.7 C217.2,29.6 216.8,29.1 213.8,29.3 C210.9,29.4 203.5,33.2 196.3,31.7 C189.2,30.2 179.4,22.8 170.9,20.2 C162.4,17.7 153.7,16.4 145.5,16.6 C137.4,16.8 125.4,18.2 122.2,21.2 C118.9,24.3 121.8,33.7 125.8,34.8 Z"/><path d="M133.2,46.9 C137.3,48.3 147.9,41.6 155.8,41.4 C163.7,41.2 172.4,43.2 180.7,45.6 C189.0,48.1 197.9,55.1 205.5,56.3 C213.1,57.4 222.7,53.6 226.1,52.7 C229.5,51.9 229.2,51.4 225.9,51.3 C222.7,51.1 213.6,53.9 206.5,51.7 C199.4,49.6 191.7,41.9 183.3,38.4 C174.9,34.8 165.0,31.4 156.2,30.6 C147.5,29.7 134.7,30.4 130.8,33.1 C127.0,35.8 129.0,45.5 133.2,46.9 Z"/><path d="M142.0,59.0 C145.8,61.1 157.2,56.3 164.9,57.3 C172.6,58.4 180.8,61.9 188.1,65.4 C195.5,68.9 201.9,75.9 209.2,78.2 C216.5,80.4 228.1,78.9 231.9,78.7 C235.7,78.6 235.6,78.1 232.1,77.3 C228.5,76.4 217.5,76.9 210.8,73.8 C204.1,70.7 199.1,63.1 191.9,58.6 C184.6,54.1 175.4,48.9 167.1,46.7 C158.8,44.4 146.2,42.9 142.0,45.0 C137.8,47.1 138.2,56.9 142.0,59.0 Z"/><path d="M150.7,72.9 C153.8,75.5 165.1,72.6 171.9,75.0 C178.7,77.3 185.4,82.5 191.5,87.0 C197.7,91.5 202.6,98.3 208.7,101.9 C214.7,105.5 224.4,107.8 227.7,108.7 C231.0,109.6 231.0,109.1 228.3,107.3 C225.6,105.6 216.6,102.5 211.3,98.1 C206.0,93.7 202.3,86.5 196.5,81.0 C190.6,75.5 183.3,68.7 176.1,65.0 C168.9,61.4 157.5,57.8 153.3,59.1 C149.0,60.4 147.6,70.2 150.7,72.9 Z"/><path d="M157.4,90.5 C159.8,93.7 171.1,93.2 177.0,96.5 C182.9,99.8 188.4,105.2 192.9,110.4 C197.5,115.5 199.5,123.2 204.3,127.6 C209.1,132.0 218.6,135.3 221.6,136.6 C224.6,137.9 224.7,137.4 222.4,135.4 C220.1,133.3 211.6,129.4 207.7,124.4 C203.8,119.5 203.2,111.8 199.1,105.6 C195.0,99.5 189.1,92.2 183.0,87.5 C176.9,82.8 166.9,77.0 162.6,77.5 C158.3,78.0 155.0,87.3 157.4,90.5 Z"/><path d="M121.9,29.8 C125.8,29.6 131.8,19.7 137.8,16.6 C143.8,13.4 151.0,11.5 158.0,10.8 C165.0,10.2 176.2,12.7 179.9,12.7 C183.6,12.8 183.8,12.5 180.1,11.3 C176.5,10.0 165.7,5.8 158.0,5.2 C150.3,4.5 141.5,5.3 134.2,7.4 C126.9,9.6 116.2,14.4 114.1,18.2 C112.1,21.9 117.9,30.1 121.9,29.8 Z"/><path d="M107.2,27.2 C104.7,28.1 100.6,34.2 97.8,38.2 C95.0,42.2 91.8,47.0 90.4,51.3 C89.0,55.6 89.4,61.8 89.4,63.9 C89.4,66.0 89.9,66.0 90.6,64.1 C91.3,62.2 91.7,56.4 93.6,52.7 C95.5,49.0 99.0,45.1 102.2,41.8 C105.4,38.5 112.0,35.3 112.8,32.8 C113.7,30.4 109.7,26.3 107.2,27.2 Z"/><path d="M113.3,28.7 C111.6,30.3 109.3,36.9 108.3,41.5 C107.4,46.0 107.5,53.5 107.5,55.9 C107.5,58.4 107.8,58.3 108.5,56.1 C109.2,53.8 110.0,46.6 111.7,42.5 C113.4,38.4 118.4,33.7 118.7,31.3 C119.0,29.0 115.0,27.0 113.3,28.7 Z"/></g>
+<g fill="#1d1856"><path d="M70.5,85.1 C72.5,84.6 78.0,80.0 82.0,79.9 C86.0,79.8 91.5,82.1 94.6,84.5 C97.8,86.8 99.6,92.6 100.7,94.2 C101.8,95.7 102.2,95.6 101.3,93.8 C100.4,92.1 98.6,86.2 95.4,83.5 C92.2,80.9 86.3,78.2 82.0,78.1 C77.7,78.0 71.5,81.7 69.5,82.9 C67.6,84.1 68.4,85.6 70.5,85.1 Z"/><path d="M74.6,61.2 C76.0,60.8 79.6,57.3 82.1,56.9 C84.7,56.4 88.5,58.4 89.9,58.5 C91.2,58.6 91.5,58.1 90.1,57.5 C88.8,57.0 84.7,54.9 81.9,55.1 C79.1,55.3 74.6,57.8 73.4,58.8 C72.2,59.8 73.1,61.5 74.6,61.2 Z"/><path d="M78,62 C81,65 86,65 88,61 C85,63 81,63 78,62 Z"/><path d="M44.7,90.9 C45.5,90.7 46.9,88.0 48.1,87.8 C49.3,87.6 51.1,89.3 51.8,89.4 C52.5,89.6 52.9,89.1 52.2,88.6 C51.6,88.0 49.4,86.1 47.9,86.2 C46.4,86.3 43.9,88.3 43.3,89.1 C42.8,89.9 43.9,91.1 44.7,90.9 Z"/><path d="M112.9,66.6 C114.6,70.4 121.8,80.8 125.2,88.4 C128.6,96.0 131.0,103.9 133.4,112.2 C135.8,120.4 138.6,133.8 139.7,138.1 C140.9,142.4 141.1,142.3 140.3,137.9 C139.4,133.6 136.8,120.2 134.6,111.8 C132.3,103.5 130.1,95.4 126.8,87.6 C123.6,79.9 117.4,68.9 115.1,65.4 C112.7,61.9 111.3,62.8 112.9,66.6 Z"/><path d="M131.1,58.5 C133.2,62.6 141.3,74.1 145.3,82.3 C149.4,90.6 152.8,99.2 155.5,108.1 C158.3,117.1 160.6,131.4 161.8,136.1 C162.9,140.7 163.1,140.6 162.2,135.9 C161.4,131.2 159.1,116.9 156.5,107.9 C153.9,98.8 150.6,90.1 146.7,81.7 C142.7,73.3 135.5,61.4 132.9,57.5 C130.3,53.6 129.1,54.4 131.1,58.5 Z"/><path d="M95.4,48.6 C96.8,50.5 103.1,54.4 105.5,58.3 C107.9,62.2 109.0,69.8 109.8,72.1 C110.5,74.3 110.8,74.3 110.2,71.9 C109.7,69.5 108.8,61.8 106.5,57.7 C104.2,53.6 98.5,48.9 96.6,47.4 C94.8,45.9 93.9,46.8 95.4,48.6 Z"/></g></svg>"""
+st.markdown(f"""<div class="ul-hero">{HORSE_SVG}
+<div class="ul-title"><span class="br">【</span>馬<span class="lb">LABO</span><span class="br">】</span></div>
+<div class="ul-sub">UMA LABO<br>AIで読む、競馬のデータ研究所</div>
+<div class="ul-tags"><span>AI予想</span><span>期待値</span><span>データ検証</span></div></div>""",
+            unsafe_allow_html=True)
 
 with st.expander("⚙️ 設定（そのままでOK）"):
     budget = st.number_input("1レースの予算（円）", 500, 100000, 3000, step=500)
@@ -937,6 +970,12 @@ with tab1:
             tags += '<span class="tag tag-st">出遅れ注意</span>'
         if e.makuri >= 2:
             tags += '<span class="tag tag-mk">捲れる</span>'
+        if e.wet_today and e.going_runs and e.going_fit >= 0.06:
+            tags += '<span class="tag tag-mk">道悪◎</span>'
+        elif e.wet_today and e.going_runs and e.going_fit <= -0.06:
+            tags += '<span class="tag tag-st">道悪△</span>'
+        if e.turngate < 0:
+            tags += f'<span class="tag tag-st">{model.DIRECTION.get(info.venue, "")}回り苦手×外枠</span>'
         if result and h.umaban in rank_of:
             rk = rank_of[h.umaban]
             tags = f'<span class="res">{esc(rk)}{"着" if rk.isdigit() else ""}</span>' + tags
@@ -958,6 +997,18 @@ with tab1:
                 parts.append(f"道中で位置を大きく上げたレース {e.makuri}回")
             start_line = (f'<div class="small">スタート：{"、".join(parts) if parts else "目立った出遅れなし"}'
                           f'（近{e.start_runs}走の通過順位から判定・予想には未反映）</div>')
+        cond_bits = []
+        if e.going_runs:
+            word = "得意" if e.going_fit >= 0.06 else "苦手" if e.going_fit <= -0.06 else "普通"
+            cond_bits.append(f"道悪（重・不良）{e.going_runs}戦で{word}")
+        elif any(p.going for p in h.past):
+            cond_bits.append("道悪の経験なし")
+        if e.turn_diff is not None:
+            d_ = model.DIRECTION.get(info.venue, "")
+            cond_bits.append(f"{d_}回りは{'得意' if e.turn_diff >= 0.25 else '苦手' if e.turn_diff <= -0.25 else '普通'}")
+        if cond_bits:
+            start_line += (f'<div class="small">馬場・回り：{"、".join(cond_bits)}'
+                           f'{"（今日は" + esc(info.going) + "馬場）" if info.going else ""}・道悪と外枠の組み合わせは予想には未反映</div>')
         comments = "".join(f"<li>{esc(c)}</li>" for c in e.comments[:6])
         rows.append(f"""<div class="hz">{num(h.umaban, small=False)}
 <div class="hz-m"><div class="hz-nm">{mk(e.mark)}<span class="n">{esc(h.name)}</span>{tags}</div>
