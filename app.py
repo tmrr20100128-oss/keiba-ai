@@ -153,14 +153,41 @@ details.dt summary {cursor:pointer; opacity:.7;}
 /* レース一覧のボタンを左寄せ */
 div.stButton > button {justify-content:flex-start; text-align:left; border-radius:12px;}
 div.stButton > button p {text-align:left;}
+/* レース一覧のカード（場ごとの色・自信度） */
+div[class*="st-key-rc_"] button {position:relative; min-height:78px; padding:10px 62px 10px 14px !important;
+  border-radius:14px !important; box-shadow:0 1px 4px rgba(0,0,0,.06);}
+div[class*="st-key-rc_"] button p {white-space:pre-line; font-size:1.02rem !important; line-height:1.45;}
+div[class*="st-key-rc_"] button p strong {font-size:1.12rem;}
+div[class*="st-key-rc_"] button::after {position:absolute; right:12px; top:50%; transform:translateY(-50%);
+  width:38px; height:38px; border-radius:10px; color:#fff; font-weight:900; font-size:1.25rem;
+  display:flex; align-items:center; justify-content:center; box-shadow:0 2px 6px rgba(0,0,0,.18);}
+.vlegend {display:flex; flex-wrap:wrap; gap:5px; align-items:center; margin:2px 0 8px;}
+.vlegend span {color:#fff; font-size:.75rem; font-weight:700; padding:2px 10px; border-radius:999px;}
+.vlegend span.cf {padding:2px 8px; border-radius:6px;} .vlegend small {opacity:.7; font-size:.72rem;}
 </style>
 """, unsafe_allow_html=True)
+
+
+VENUE_COLOR = {"札幌": "#0891b2", "函館": "#0d9488", "福島": "#65a30d", "新潟": "#16a34a", "東京": "#2563eb",
+               "中山": "#dc2626", "中京": "#d97706", "京都": "#c026d3", "阪神": "#7c3aed", "小倉": "#ea580c"}
+CONF_BG = {"S": "linear-gradient(135deg,#f5b700,#d48800)", "A": "#3b82f6", "B": "#9ca3af"}
 
 
 # ---------------------------------------------------------------- キャッシュ付き取得
 @st.cache_data(ttl=600, show_spinner=False)
 def load_race_list(date_str):
     return scraper.get_race_list(date_str)
+
+
+@st.cache_data(ttl=120, show_spinner=False)
+def load_conf_summary(date_str):
+    """自動収集が記録した、その日のレースごとの自信度（前日・朝・90分前・30分前・直前の一番新しいもの）"""
+    import requests
+    try:
+        r = requests.get(f"{DATA_RAW}/predictions/{date_str}/summary.json", timeout=10)
+        return r.json().get("races", {}) if r.status_code == 200 else {}
+    except Exception:
+        return {}
 
 
 @st.cache_data(ttl=90, show_spinner=False)
@@ -752,14 +779,33 @@ race_id = st.session_state.get("rid")
 # ================================================================ レース一覧
 if race_id not in race_by_id:
     view = st.radio("並び順", ["⏰ 締切順", "🏟 競馬場別"], horizontal=True, label_visibility="collapsed")
+    venues_today = sorted({r["venue"] for r in races}, key=lambda v: [r["venue"] for r in races].index(v))
+    html_block('<div class="vlegend">' + "".join(
+        f'<span style="background:{VENUE_COLOR.get(v, "#64748b")}">{esc(v)}</span>' for v in venues_today)
+        + '<span class="cf" style="background:#d48800">S</span><span class="cf" style="background:#3b82f6">A</span>'
+        '<span class="cf" style="background:#9ca3af">B</span><small>＝自信度</small></div>')
+
+    conf_sum = load_conf_summary(date_str)
+    seen = st.session_state.get("conf_seen", {})
+    css = []
 
     def race_button(r, highlight=False):
         state = race_state(r, date)
+        rid = r["race_id"]
         icon = "🏁" if state == "done" else ("🔜" if highlight else "🏇")
-        label = f'{icon} {r["time"]}　{r["venue"]}{r["race_no"]}R　{r["name"]}　{r["course"]}・{r["heads"] or "-"}頭'
-        if st.button(label, key=f"r{r['race_id']}", use_container_width=True,
+        col = VENUE_COLOR.get(r["venue"], "#64748b")
+        c = seen.get(rid) or (conf_sum.get(rid) or {}).get("conf")
+        badge = (f'content:"{c}"; background:{CONF_BG[c]};' if c in CONF_BG
+                 else 'content:"予想前"; background:#cbd5e1; color:#334155 !important; font-size:.72rem !important; width:auto !important; padding:0 8px; white-space:nowrap; height:26px !important;')
+        bg = "" if highlight else f"background:{col}14 !important; color:inherit;"
+        css.append(f".st-key-rc_{rid} button {{border-left:8px solid {col} !important; {bg}"
+                   f"{'opacity:.62;' if state == 'done' else ''}}}"
+                   f".st-key-rc_{rid} button::after {{{badge}}}")
+        label = (f'{icon} **{r["time"] or "--:--"}**　**{r["venue"]} {r["race_no"]}R**\n'
+                 f'{r["name"]}\n{r["course"]}・{r["heads"] or "-"}頭')
+        if st.button(label, key=f"rc_{rid}", use_container_width=True,
                      type="primary" if highlight else "secondary"):
-            st.session_state["rid"] = r["race_id"]
+            st.session_state["rid"] = rid
             st.rerun()
 
     if view == "⏰ 締切順":
@@ -779,6 +825,9 @@ if race_id not in race_by_id:
         venue = st.radio("競馬場", venues, horizontal=True)
         for r in [r for r in races if r["venue"] == venue]:
             race_button(r)
+    st.markdown("<style>" + "".join(css) + "</style>", unsafe_allow_html=True)
+    st.caption("右の印はAIの自信度（S＝鉄板級 ／ A＝自信あり ／ B＝混戦）。自動収集の前日・当日オッズで出しています。"
+               "「予想前」はまだオッズがないレース。レースを開くと最新のオッズで出し直します。")
     st.stop()
 
 # ================================================================ レース詳細
@@ -830,6 +879,7 @@ def num(u, small=True):
 
 # ---- レース見出し
 conf = pred.confidence[:1]
+st.session_state.setdefault("conf_seen", {})[race_id] = conf
 chips = [f"⏰ {info.start_time or r0['time']}発走", f"{info.surface}{info.distance}m {info.direction}{info.course_note}",
          f"{n_horses}頭"]
 if info.weather:

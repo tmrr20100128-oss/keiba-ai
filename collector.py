@@ -151,6 +151,13 @@ def cmd_entries(date: str) -> int:
         write_json(p, {"meta": {**meta(), "stage": stage, "draw_fixed": scraper.draw_fixed(info)},
                        "race": race_to_dict(info)}, gz=True)
         saved += 1
+        try:   # 前日オッズ（なければ予想オッズ）での自信度。レース一覧の表示用（成績の記録には使わない）
+            if len([h for h in info.horses if h.odds]) >= 3:
+                rdate = datetime.strptime(date, "%Y%m%d").date()
+                pred = model.predict(info, {}, {}, market_weight=0.5, race_date=rdate)
+                update_summary(date, rid, "前日" if stage == "eve" else "朝", pred)
+        except Exception as ex:
+            log_issue(date, "自信度まとめ失敗", rid, str(ex)[:200])
     return saved
 
 
@@ -160,6 +167,25 @@ def load_entries(date: str, rid: str):
         if os.path.exists(p):
             return read_json(p)
     return None
+
+
+# ---------------------------------------------------------------- レース一覧用の自信度まとめ
+SUMMARY_ORDER = ["前日", "朝", "90分前", "30分前", "直前"]
+
+
+def update_summary(date: str, rid: str, at: str, pred) -> None:
+    """その日のレースごとの自信度を1つのファイルにまとめる（アプリのレース一覧で使う）。
+    新しい時点（前日→朝→90分前→30分前→直前）の予想で上書きする"""
+    p = path("predictions", date, "summary.json")
+    s = read_json(p) if os.path.exists(p) else {"races": {}}
+    old = s["races"].get(rid)
+    if old and SUMMARY_ORDER.index(old.get("at", "前日")) > SUMMARY_ORDER.index(at):
+        return
+    hon = max(pred.evals, key=lambda e: e.p_win)
+    s["races"][rid] = {"conf": pred.confidence[:1], "at": at, "hon": hon.horse.umaban,
+                       "hon_name": hon.horse.name, "hon_top3": round(hon.p_top3, 3)}
+    s["updated_at"] = now_jst().isoformat(timespec="seconds")
+    write_json(p, s)
 
 
 # ---------------------------------------------------------------- オッズのスナップショット
@@ -263,6 +289,11 @@ def record_prediction(date: str, rid: str, bucket: str, snap: dict, races: list 
                     "bias": bias}, "models": {}}
     for name, mw in (("A_能力のみ", 0.0), ("B_市場のみ", 1.0), ("C_統合", 0.5)):
         pred = model.predict(info, snap["trio"], snap["trifecta"], market_weight=mw, bias=bias, race_date=rdate)
+        if name == "C_統合":
+            try:
+                update_summary(date, rid, bucket, pred)
+            except Exception as ex:
+                log_issue(date, "自信度まとめ失敗", rid, str(ex)[:200])
         out["models"][name] = {
             "confidence": pred.confidence[:1],
             "horses": [{"umaban": e.horse.umaban, "horse_id": e.horse.horse_id, "odds": e.horse.odds,
@@ -473,7 +504,7 @@ def update_status(job: str, ok: bool, message: str) -> None:
                         + st.get("errors", []))[:20]
     total = 0
     for key in ("entries", "odds", "predictions", "results", "history"):
-        n, size, last = count(key)
+        n, size, last = count(key, ".json.gz" if key == "predictions" else "")   # まとめファイルは数えない
         st[key] = {"files": n, "bytes": size, "last_day": last}
         total += size
     hb = os.path.join(DATA_DIR, "state", "backfill.json")
