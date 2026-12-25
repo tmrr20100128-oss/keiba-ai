@@ -623,7 +623,8 @@ def analyze_day(date_str, mw, budget, only_future, _progress=None):
 def _open_race(rid, d):
     st.session_state["rid"] = rid
     st.session_state["pred_date"] = d
-    st.session_state["page"] = "🔮 予想"
+    st.session_state["page"] = "予想"      # メニューの名前と同じにする
+    st.session_state["_jump"] = True
 
 
 def show_recommend_page(budget, mw):
@@ -756,7 +757,7 @@ st.markdown(f"""<div class="ulh"><h1><b><span>馬</span></b>LABO<em>中央版</e
 
 page = st.radio("メニュー", ["予想", "おすすめ", "成績", "状態"], horizontal=True,
                 label_visibility="collapsed", key="page")
-with st.expander("⚙️ 設定（そのままでOK）"):
+with st.container(key="setbox"), st.expander("⚙️ 設定（そのままでOK）"):
     budget = st.number_input("1レースの予算（円）", 500, 100000, 3000, step=500)
     mw = st.slider("オッズ（世間の評価）をどれだけ信じるか", 0.0, 1.0, 0.5, 0.05,
                    help="0 = AIの独自評価だけ ／ 1 = オッズだけ。プロの推奨は0.4〜0.6。")
@@ -821,6 +822,7 @@ if race_id not in race_by_id:
                        f'<div class="nm">{esc(r["name"])}・{esc(r["course"])}・{r["heads"] or "-"}頭</div>{pk}</span>{cf}</div>')
             if st.button(f'{r["venue"]}{r["race_no"]}R を開く', key=f"rc_{rid}"):
                 st.session_state["rid"] = rid
+                st.session_state["_jump"] = True
                 st.rerun()
 
     if view == "締切順":
@@ -846,9 +848,24 @@ if race_id not in race_by_id:
 
 # ================================================================ レース詳細
 r0 = race_by_id[race_id]
-if st.button("← レース一覧に戻る"):
-    st.session_state.pop("rid", None)
-    st.rerun()
+# そのレースだけの画面にする（メニュー・設定・開催日は隠すだけ。消すと、戻ったときに選んだ日付を忘れてしまう）
+html_block("""<style>
+.ulh, .st-key-page, .st-key-setbox, .st-key-pred_date {display:none !important;}
+.st-key-bktop {position:sticky; top:3.75rem; z-index:20; background:#0A0C10; border-bottom:1px solid #222935;}
+.st-key-bktop button {width:100%; justify-content:flex-start; background:none; border:0; min-height:52px; color:#E8EDF3;}
+.st-key-bktop button p {font-size:17px !important; font-weight:700;}
+</style>""")
+with st.container(key="bktop"):
+    if st.button("← レース一覧に戻る"):
+        st.session_state.pop("rid", None)
+        st.rerun()
+if st.session_state.pop("_jump", False):        # 一覧の途中で押しても、レースの先頭から表示する
+    _js = """<script>try{const m=parent.document.querySelector('[data-testid="stMain"]');m&&m.scrollTo(0,0)}catch(e){}</script>"""
+    if hasattr(st, "iframe"):
+        st.iframe(_js, height=1)
+    else:
+        import streamlit.components.v1 as components
+        components.html(_js, height=0)
 
 try:
     with st.spinner("出馬表・過去5走・オッズを取得して分析中…（10秒ほど）"):
