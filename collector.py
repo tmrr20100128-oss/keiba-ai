@@ -260,7 +260,8 @@ def cmd_odds(date: str) -> int:
 
 def local_result(date: str, rid: str):
     p = os.path.join(DATA_DIR, "results", date, f"{rid}.json")
-    return read_json(p)["result"] if os.path.exists(p) else None
+    res = read_json(p)["result"] if os.path.exists(p) else None
+    return res if scraper.result_complete(res) else None      # 払戻が抜けた途中の結果は使わない
 
 
 def record_prediction(date: str, rid: str, bucket: str, snap: dict, races: list = None) -> None:
@@ -321,7 +322,7 @@ def cmd_results(date: str) -> int:
             break
         rid = r["race_id"]
         p = path("results", date, f"{rid}.json")
-        if os.path.exists(p):
+        if local_result(date, rid):
             continue
         if date == now.strftime("%Y%m%d") and r.get("time"):
             hh, mm = map(int, r["time"].split(":"))
@@ -360,7 +361,8 @@ def cmd_records(date: str) -> int:
         return 0
     rp = path("records", f"{date}.json")
     recs = read_json(rp) if os.path.exists(rp) else {}
-    pending = [f[:12] for f in sorted(os.listdir(rdir)) if f[:12] not in recs]
+    done = sorted(f[:12] for f in os.listdir(rdir))
+    pending = [r for r in done if r not in recs or "t3" not in recs[r]]
     if not pending:
         return 0
     try:
@@ -370,9 +372,18 @@ def cmd_records(date: str) -> int:
     added = 0
     for rid in pending:
         result = local_result(date, rid)
+        if not result:                 # 確定前の途中の結果を保存していたレースは取り直し、成績も計算し直す
+            result = guard(scraper.get_result, rid)
+            if not result:
+                continue
+            write_json(path("results", date, f"{rid}.json"), {"meta": meta(), "result": result})
+            recs.pop(rid, None)
         snap = latest_snapshot(date, rid)
         ent = load_entries(date, rid)
         if not result or not snap or ent is None:
+            if rid in recs:
+                recs[rid]["t3"] = None
+                added += 1
             continue
         info = dict_to_race(ent["race"])
         scraper.dedupe_horses(info)
@@ -398,6 +409,10 @@ def cmd_records(date: str) -> int:
         pred = model.predict(info, snap.get("trio", {}), snap.get("trifecta", {}), market_weight=0.5,
                              budget=RECORD_BUDGET, bias=bias,
                              race_date=datetime.strptime(date, "%Y%m%d").date())
+        if rid in recs:                # 前に記録したレースは、成績を変えずに「結果」タブ用の欄だけ足す
+            recs[rid]["t3"] = backtest.trifecta_row(pred, result)
+            added += 1
+            continue
         rec = backtest.evaluate(pred, result, date, RECORD_BUDGET)
         rec["odds_bucket"] = snap.get("meta", {}).get("bucket", "")
         rec["source"] = "auto"
@@ -542,6 +557,9 @@ def main(argv):
                 m = cmd_records(date)
                 yd = (datetime.strptime(date, "%Y%m%d") - timedelta(days=1)).strftime("%Y%m%d")
                 m += cmd_records(yd)
+                for f in sorted(os.listdir(path("records"))):      # 「結果」タブ用の欄がまだない過去の日
+                    if f.endswith(".json") and f[:8] not in (date, yd):
+                        m += cmd_records(f[:8])
                 msg += f"・成績 {m}件"
             except Exception as ex:
                 msg += f"・成績の計算失敗（{str(ex)[:80]}）"

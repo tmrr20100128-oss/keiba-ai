@@ -580,6 +580,11 @@ def draw_fixed(info: RaceInfo) -> bool:
 
 
 # ---------------------------------------------------------------- レース結果
+def result_complete(res: Optional[dict]) -> bool:
+    """払戻が3連系までそろった、確定後の結果かどうか"""
+    return bool(res and res["payouts"].get("3連複"))
+
+
 def get_result(race_id: str) -> Optional[dict]:
     """
     確定したレース結果と払戻を取得。まだ結果が無ければ None
@@ -643,6 +648,8 @@ def get_result(race_id: str) -> Optional[dict]:
         size = {"単勝": 1, "複勝": 1, "枠連": 2, "馬連": 2, "ワイド": 2, "馬単": 2, "3連複": 3, "3連単": 3}[kind]
         combos = [tuple(nums[i:i + size]) for i in range(0, len(nums), size)]
         payouts[kind] = list(zip(combos, yens))
+    if not result_complete({"payouts": payouts}):
+        return None      # 1着だけが先に出ている途中の画面。払戻がそろうまで「まだ結果なし」とみなす
     order.sort(key=lambda o: (0, int(o["rank"])) if o["rank"].isdigit() else (1, 99))
     whole = soup.get_text(" ")
     pm = re.search(r"ペース\s*[:：]\s*([HMS])", whole)

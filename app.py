@@ -23,7 +23,7 @@ st.set_page_config(page_title="馬LABO 中央競馬予想", page_icon="🐴", la
 st.markdown("""
 <link href="https://fonts.googleapis.com/css2?family=Barlow+Condensed:ital,wght@1,900&family=Noto+Sans+JP:wght@900&display=swap" rel="stylesheet">
 <style>
-.block-container {padding-top: .8rem; padding-bottom: 3rem; max-width: 820px;}
+.block-container {padding-top: 3.4rem; padding-bottom: 3rem; max-width: 820px;}
 /* 馬LABO ヘッダー（地方版と同じデザイン） */
 .ulh {display:flex; align-items:center; justify-content:space-between; gap:8px; color:#E8EDF3; padding:14px 0 10px;}
 .ulh h1 {display:flex !important; align-items:center; gap:9px; margin:0 !important; padding:0 !important; color:#E8EDF3 !important;
@@ -32,27 +32,31 @@ st.markdown("""
 .ulh h1 b span {transform:skewX(12deg); font:900 24px/1 'Noto Sans JP',sans-serif; font-style:normal; color:#fff;}
 .ulh h1 em {font:900 13px/1 'Noto Sans JP',sans-serif; font-style:normal; color:#3FD68A; border:1px solid #13985A;
   border-radius:6px; padding:5px 7px; white-space:nowrap;}
+.ulh h1 > span[data-heading-text] {display:flex; align-items:center; gap:9px;} .ulh [data-testid="stHeaderActionElements"] {display:none;}
 .ulh .up {color:#A9B4C2; font-size:13px; white-space:nowrap;}
 .ulh a {display:none !important;}
 /* ラジオは地方版風に：ふつうはチップ、メニューはタブ、並び順はセグメント */
 div[role="radiogroup"] {gap:8px !important; flex-wrap:nowrap; overflow-x:auto; scrollbar-width:none;}
-div[role="radiogroup"] > label {flex:none; background:#12161D; border:1px solid #222935; border-radius:10px;
+div[role="radiogroup"] label {flex:none; background:#12161D; border:1px solid #222935; border-radius:10px;
   padding:0 15px !important; min-height:44px; margin:0 !important; display:flex; align-items:center;}
-div[role="radiogroup"] > label > div:first-child {display:none !important;}
-div[role="radiogroup"] > label p {font-weight:700 !important; font-size:16px !important; color:#E8EDF3;}
-div[role="radiogroup"] > label:has(input:checked) {background:#fff; border-color:#fff;}
-div[role="radiogroup"] > label:has(input:checked) p {color:#0A0C10 !important;}
+div[role="radiogroup"] label > div:first-child, div[role="radiogroup"] label > span + div > div:first-child {display:none !important;}
+div[role="radiogroup"] > div {display:contents;}
+div[role="radiogroup"], div[data-testid="stRadio"], div[data-testid="stElementContainer"]:has(> div[data-testid="stRadio"]) {width:100% !important; max-width:100%;}
+div[role="radiogroup"] label p {font-weight:700 !important; font-size:16px !important; color:#E8EDF3;}
+div[role="radiogroup"] label:has(input:checked) {background:#fff; border-color:#fff;}
+div[role="radiogroup"] label:has(input:checked) p {color:#0A0C10 !important;}
 .st-key-page div[role="radiogroup"] {gap:0 !important; border-bottom:1px solid #222935;}
-.st-key-page div[role="radiogroup"] > label {flex:1; justify-content:center; background:none; border:0; border-radius:0;
+.st-key-page div[role="radiogroup"] label {flex:1; justify-content:center; background:none; border:0; border-radius:0;
   border-bottom:3px solid transparent; min-height:48px;}
-.st-key-page div[role="radiogroup"] > label p {color:#A9B4C2 !important; font-size:17px !important;}
-.st-key-page div[role="radiogroup"] > label:has(input:checked) {background:none; border-bottom-color:#13985A;}
-.st-key-page div[role="radiogroup"] > label:has(input:checked) p {color:#fff !important;}
+.st-key-page div[role="radiogroup"] label {padding:0 2px !important;}
+.st-key-page div[role="radiogroup"] label p {color:#A9B4C2 !important; font-size:16px !important; white-space:nowrap;}
+.st-key-page div[role="radiogroup"] label:has(input:checked) {background:none; border-bottom-color:#13985A;}
+.st-key-page div[role="radiogroup"] label:has(input:checked) p {color:#fff !important;}
 .st-key-view div[role="radiogroup"] {gap:0 !important; background:#12161D; border:1px solid #222935; border-radius:12px; padding:4px;}
-.st-key-view div[role="radiogroup"] > label {flex:1; justify-content:center; background:none; border:0; border-radius:9px;}
-.st-key-view div[role="radiogroup"] > label p {color:#A9B4C2 !important;}
-.st-key-view div[role="radiogroup"] > label:has(input:checked) {background:#13985A;}
-.st-key-view div[role="radiogroup"] > label:has(input:checked) p {color:#fff !important;}
+.st-key-view div[role="radiogroup"] label {flex:1; justify-content:center; background:none; border:0; border-radius:9px;}
+.st-key-view div[role="radiogroup"] label p {color:#A9B4C2 !important;}
+.st-key-view div[role="radiogroup"] label:has(input:checked) {background:#13985A;}
+.st-key-view div[role="radiogroup"] label:has(input:checked) p {color:#fff !important;}
 /* レース一覧のカード（地方版と同じ形） */
 .rcd {display:grid; grid-template-columns:68px minmax(0,1fr) auto; gap:10px; align-items:center; background:#12161D;
   border:1px solid #222935; border-radius:14px; padding:13px 14px; color:#E8EDF3;}
@@ -304,6 +308,88 @@ def load_auto_records():
         except Exception:
             continue
     return out
+
+
+KEKKA_CSS = """<style>
+.st-key-kk_view div[role="radiogroup"], .st-key-kk_n div[role="radiogroup"] {gap:0 !important; background:#12161D; border:1px solid #222935; border-radius:12px; padding:4px;}
+.st-key-kk_view div[role="radiogroup"] label, .st-key-kk_n div[role="radiogroup"] label {flex:1; justify-content:center; background:none; border:0; border-radius:9px;}
+.st-key-kk_view div[role="radiogroup"] label p, .st-key-kk_n div[role="radiogroup"] label p {color:#A9B4C2 !important;}
+.st-key-kk_view div[role="radiogroup"] label:has(input:checked), .st-key-kk_n div[role="radiogroup"] label:has(input:checked) {background:#13985A;}
+.st-key-kk_view div[role="radiogroup"] label:has(input:checked) p, .st-key-kk_n div[role="radiogroup"] label:has(input:checked) p {color:#fff !important;}
+.kk {color:#E8EDF3;} .kk h2 {font-size:19px !important; font-weight:900 !important; margin:14px 0 8px !important; padding:0 !important;}
+.kk-big {display:grid; grid-template-columns:1fr 1fr; gap:8px;} .kk-g {display:grid; grid-template-columns:repeat(3,1fr); gap:8px;} .kk-r {display:grid; grid-template-columns:repeat(4,1fr); gap:8px; margin-top:12px;}
+.kk-big div, .kk-g div {background:#12161D; border:1px solid #222935; border-radius:12px; padding:10px 4px; text-align:center; font-weight:700;}
+.kk small {display:block; color:#A9B4C2; font-weight:500; font-size:12px; line-height:1.5;} .kk-big b {display:block; font:800 40px/1.15 'Barlow Condensed','Arial Narrow',sans-serif;} .kk-g b {display:block; font:800 21px/1.3 'Barlow Condensed','Arial Narrow',sans-serif;}
+.kk .up {color:#3FD68A;} .kk .dn {color:#FF8A7D;}
+.kk-r div {border-radius:12px; padding:8px 2px; text-align:center; background:#1B2230; border:1px solid #222935; color:#A9B4C2; font-size:13px; font-weight:900;} .kk-r b {display:block; font:800 20px/1.2 'Barlow Condensed','Arial Narrow',sans-serif;}
+.kk-r .hit {background:#F2C230; color:#17130a; border-color:#F2C230;} .kk-r .hit small {color:#17130a;}
+.kk-l {display:grid; grid-template-columns:auto minmax(0,1fr) auto 62px; gap:10px; align-items:center; border-top:1px solid #222935; padding:9px 0; font-weight:700;} .kk-l.hit {background:#3A3110; margin:0 -8px; padding:9px 8px;}
+.kk-l b {font:800 19px/1.1 'Barlow Condensed','Arial Narrow',sans-serif; text-align:right;} .kk-l b small {font-family:'Noto Sans JP',sans-serif; font-size:11px;}
+</style>"""
+
+
+def show_kekka_page():
+    """結果：三連単を確率の高い順にN点、100円ずつ買ったときの的中と払戻（全場／場別）"""
+    st.markdown(KEKKA_CSS, unsafe_allow_html=True)
+    try:
+        recs = [r for r in load_auto_records().values() if r.get("t3")]
+    except Exception:
+        recs = []
+    today = (dt.datetime.utcnow() + dt.timedelta(hours=9)).strftime("%Y%m%d")
+    days = sorted({str(r["date"]) for r in recs} - {today}, reverse=True)[:8]
+    lab = lambda d: f"{int(d[4:6])}/{int(d[6:])}" if d.isdigit() else d
+    d = st.radio("日付", ["今日", *days, "全期間"], horizontal=True, format_func=lab, label_visibility="collapsed", key="kk_day")
+    view = st.radio("表示", ["全場", "場別"], horizontal=True, label_visibility="collapsed", key="kk_view")
+    n = st.radio("点数", [3, 6, 10], index=1, horizontal=True, format_func=lambda x: f"{x}点買い", label_visibility="collapsed", key="kk_n")
+    ix = 3 + [3, 6, 10].index(n)
+    rows = recs if d == "全期間" else [r for r in recs if str(r["date"]) == (today if d == "今日" else d)]
+    note = (f"三連単を確率の高い順に{n}点、100円ずつ、全レース買ったとして計算しています。「成績」タブの買い目とは別です。"
+            "三連単の払戻率は72.5%なので、回収率は70%台が普通です。レース前に記録したオッズで予想しているため、オッズを記録できなかったレースは入りません。"
+            "12/20までの分は、いまの予想方法であとから計算したものです。")
+    if not rows:
+        st.info("今日の結果はまだありません。開催日は、発走の10〜30分後から順に反映されます。" if d == "今日" else "まだ記録がありません。")
+        st.caption(note)
+        return
+    hit = lambda r: r["t3"][2] <= n
+    esc_ = lambda x: str(x).replace("&", "&amp;").replace("<", "&lt;")
+    pc = lambda a, b: f"{a / b * 100:.0f}%" if b else "—"
+
+    def tot(L):
+        return len(L), sum(map(hit, L)), sum(r["t3"][ix] for r in L)
+
+    def big(L, title):
+        c, h, y = tot(L)
+        return (f'<h2>{title}</h2><div class="kk-big"><div><small>的中率</small><b>{pc(h, c)}</b><small>{h}／{c}レース</small></div>'
+                f'<div><small>回収率</small><b class="{"up" if y >= c * n * 100 else "dn"}">{pc(y, c * n * 100)}</b><small>{c * n * 100:,}円 → {y:,}円</small></div></div>')
+
+    def line(r, venue=True):
+        t = r["t3"]
+        head = (f'{lab(str(r["date"]))} ' if d == "全期間" else "") + (esc_(r["venue"]) if venue else "") + f'{r["race_no"]}R'
+        return (f'<div class="kk-l{" hit" if hit(r) else ""}"><span>{head}</span><b style="text-align:left">{esc_(t[0]).replace("-", " → ")}</b>'
+                f'<b>{t[1]:,}<small>払戻（円）</small></b><b>{t[2]}番目<small>予想の順位</small></b></div>')
+
+    title = "今日" if d == "今日" else lab(d)
+    if view == "全場":
+        H = sorted(filter(hit, rows), key=lambda r: -r["t3"][1])
+        h = big(rows, f"全場（{title}）") + f"<h2>的中したレース（{len(H)}）</h2>" + ("".join(map(line, H)) or "<small>まだありません。</small>")
+        if d == "全期間":
+            h += "<h2>日ごと</h2>" + '<div class="kk-g">' + "".join(cell(x, [r for r in rows if str(r["date"]) == x], lab(x), tot, pc, n) for x in sorted({str(r["date"]) for r in rows}, reverse=True)[:30]) + "</div>"
+        html_block(f'<div class="kk" style="margin-bottom:16px">{h}</div>')
+    else:
+        vs = sorted({r["venue"] for r in rows}, key=lambda v: (list(VENUE_COLOR).index(v) if v in VENUE_COLOR else 99))
+        html_block('<div class="kk"><h2>場別</h2><div class="kk-g">' + "".join(cell(v, [r for r in rows if r["venue"] == v], v, tot, pc, n) for v in vs) + '</div><div style="height:12px"></div></div>')
+        v = st.radio("競馬場", vs, horizontal=True, label_visibility="collapsed", key="kk_venue")
+        L = sorted((r for r in rows if r["venue"] == v), key=lambda r: (-int(r["date"]), int(r["race_no"])))
+        h = big(L, esc_(v))
+        if d != "全期間":
+            h += '<div class="kk-r">' + "".join(f'<div class="{"hit" if hit(r) else ""}"><b>{r["race_no"]}R</b>{"的中" if hit(r) else "ハズレ"}<small>{format(r["t3"][1], ",") + "円" if hit(r) else "&nbsp;"}</small></div>' for r in L) + "</div>"
+        html_block(f'<div class="kk">{h}<div style="margin-top:14px">{"".join(line(r, False) for r in L[:60])}</div></div>')
+    st.caption(note)
+
+
+def cell(key, L, name, tot, pc, n):
+    c, h, y = tot(L)
+    return f'<div>{name}<small>的中 {h}／{c}（{pc(h, c)}）</small><b class="{"up" if y >= c * n * 100 else "dn"}">{pc(y, c * n * 100)}</b></div>'
 
 
 def show_record_page(budget, mw):
@@ -755,7 +841,7 @@ _jst = dt.datetime.utcnow() + dt.timedelta(hours=9)
 st.markdown(f"""<div class="ulh"><h1><b><span>馬</span></b>LABO<em>中央版</em></h1>
 <span class="up">{_jst.month}/{_jst.day}（{"月火水木金土日"[_jst.weekday()]}）</span></div>""", unsafe_allow_html=True)
 
-page = st.radio("メニュー", ["予想", "おすすめ", "成績", "状態"], horizontal=True,
+page = st.radio("メニュー", ["予想", "おすすめ", "結果", "成績", "状態"], horizontal=True,
                 label_visibility="collapsed", key="page")
 with st.container(key="setbox"), st.expander("⚙️ 設定（そのままでOK）"):
     budget = st.number_input("1レースの予算（円）", 500, 100000, 3000, step=500)
@@ -765,6 +851,9 @@ with st.container(key="setbox"), st.expander("⚙️ 設定（そのままでOK�
                          help="これより当たりにくい組み合わせは候補から外します") / 100
 if page == "おすすめ":
     show_recommend_page(int(budget), mw)
+    st.stop()
+if page == "結果":
+    show_kekka_page()
     st.stop()
 if page == "成績":
     show_record_page(int(budget), mw)

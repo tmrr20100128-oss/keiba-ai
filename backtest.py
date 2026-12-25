@@ -38,6 +38,24 @@ def ticket_payout(t, result) -> int:
     return 0
 
 
+def trifecta_row(pred, result):
+    """「結果」タブ用：三連単を確率の高い順にN点、100円ずつ買った場合
+    [結果の組番, 払戻, 予想の順位, 3点の払戻, 6点の払戻, 10点の払戻]。不成立ならNone"""
+    evs = pred.evals
+    nums = [e.horse.umaban for e in evs]
+    if len(nums) < 3:
+        return None
+    tri = {tuple(nums[i] for i in c): q for c, q in model.trifecta_probs([e.p_win for e in evs]).items()}
+    top = sorted(tri, key=tri.get, reverse=True)
+    wins = sorted((top.index(tuple(c)) + 1 if tuple(c) in tri else len(top) + 1, "-".join(map(str, c)), int(y))
+                  for c, y in result["payouts"].get("3連単", []))
+    if not wins:
+        return None
+    out = {o["umaban"] for o in result["order"] if str(o.get("rank", ""))[:1] in ("取", "除")}   # 出走取消・除外は返還
+    back = [100 if out & set(c) else 0 for c in top[:10]]
+    return [wins[0][1], wins[0][2], wins[0][0]] + [sum(y for k, _, y in wins if k <= n) + sum(back[:n]) for n in (3, 6, 10)]
+
+
 def evaluate(pred, result, date_str: str, budget: int = 3000) -> dict:
     """1レース分の成績（画面に出しているフォーメーションどおりに買った場合）"""
     info = pred.info
@@ -60,6 +78,7 @@ def evaluate(pred, result, date_str: str, budget: int = 3000) -> dict:
         fav = min(favs, key=lambda e: e.horse.odds)
         rec["fav_rank"] = order.get(fav.horse.umaban, "-")
     rec["model_version"] = getattr(model, "MODEL_VERSION", "")
+    rec["t3"] = trifecta_row(pred, result)
     return rec
 
 
