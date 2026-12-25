@@ -772,20 +772,9 @@ if page == "状態":
     show_status_page()
     st.stop()
 
-# 開催日はチップで選ぶ（前後1週間の土日＋今日）。それ以外の日は「ほかの日」から
-_today = dt.datetime.now(JST).date()
-_days = sorted({_today + dt.timedelta(days=k) for k in range(-8, 9)
-                if (_today + dt.timedelta(days=k)).weekday() in (5, 6) or k == 0})
-_lbl = lambda d: f"{d.month}/{d.day}（{'月火水木金土日'[d.weekday()]}）"
-_opts = [_lbl(d) for d in _days] + ["📅 ほかの日"]
-if "day_chip" not in st.session_state:
-    _dd = default_date()
-    st.session_state["day_chip"] = _lbl(_dd) if _dd in _days else _opts[0]
-_pick = st.radio("開催日", _opts, horizontal=True, label_visibility="collapsed", key="day_chip")
-if _pick == "📅 ほかの日":
-    date = st.date_input("開催日", value=default_date(), key="pred_date")
-else:
-    date = _days[_opts.index(_pick)]
+if "pred_date" not in st.session_state:
+    st.session_state["pred_date"] = default_date()
+date = st.date_input("開催日", key="pred_date")
 date_str = date.strftime("%Y%m%d")
 try:
     with st.spinner("レース一覧を取得中…"):
