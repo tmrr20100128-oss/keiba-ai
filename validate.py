@@ -72,11 +72,12 @@ def run(data_dir: str, read_json, dict_to_race) -> dict:
             "race_id": info.race_id, "venue": info.venue, "time": info.start_time or "",
             "course": f"{info.surface}{info.distance or ''}m", "_res": res})
 
-    variants = ([("現在の予想", None)] + [(f"{LABEL[k]}なし", k) for k in LABEL]
+    variants = ([("現在の予想", None)] + [(f"{LABEL[k]}なし", k) for k in LABEL if model.W.get(k, 0) > 0]
                 + [("騎手成績表なし（騎手ランクだけ）", "jstats")]
                 + [("近走を着順だけで評価", "pos:1.0"), ("近走を着順7：着差3", "pos:0.7"),
                    ("近走を着順2：着差8", "pos:0.2"), ("近走を着差だけで評価", "pos:0.0")]
-                + [("道悪の得意不得意を加えた版", "add:going"), ("回りの苦手×外枠を加えた版", "add:turngate")])
+                + [("展開を加えた版（前の0.25）", "add:pace:0.25"),
+                   ("道悪の得意不得意を加えた版", "add:going"), ("回りの苦手×外枠を加えた版", "add:turngate")])
     acc = {name: {"n": 0, "win": 0, "top3": 0, "ll": {k: 0.0 for k in KS},
                   "h": {"前半": [0, 0, 0], "後半": [0, 0, 0]}, "per": []} for name, _ in variants}
     fav = {"n": 0, "win": 0, "top3": 0}
@@ -128,7 +129,8 @@ def run(data_dir: str, read_json, dict_to_race) -> dict:
                 elif key and key.startswith("pos:"):
                     model.PERF_POS_W = float(key[4:])
                 elif key and key.startswith("add:"):
-                    model.W[key[4:]] = 0.6
+                    _, k2, *wv = key.split(":")
+                    model.W[k2] = float(wv[0]) if wv else 0.6
                 elif key:
                     model.W[key] = 0.0
                 evs = model.evaluate(info, 0.0, bias=bias, race_date=rdate)
