@@ -25,8 +25,7 @@ st.markdown("""
 <style>
 .block-container {padding-top: .8rem; padding-bottom: 3rem; max-width: 820px;}
 /* 馬LABO ヘッダー（地方版と同じデザイン） */
-.ulh {display:flex; align-items:center; justify-content:space-between; gap:8px; background:#0A0C10; color:#E8EDF3;
-  border-radius:14px; padding:14px 16px 12px; margin:2px 0 10px; border-bottom:3px solid #13985A;}
+.ulh {display:flex; align-items:center; justify-content:space-between; gap:8px; color:#E8EDF3; padding:14px 0 10px;}
 .ulh h1 {display:flex !important; align-items:center; gap:9px; margin:0 !important; padding:0 !important; color:#E8EDF3 !important;
   font:italic 900 32px/1 'Barlow Condensed','Arial Narrow',sans-serif !important;}
 .ulh h1 b {width:38px; height:38px; border-radius:7px; background:#13985A; transform:skewX(-12deg); display:grid; place-items:center;}
@@ -35,12 +34,47 @@ st.markdown("""
   border-radius:6px; padding:5px 7px; white-space:nowrap;}
 .ulh .up {color:#A9B4C2; font-size:13px; white-space:nowrap;}
 .ulh a {display:none !important;}
-/* メニュー（ラジオ）をボタン風に */
-div[role="radiogroup"] {gap:6px !important; flex-wrap:wrap;}
-div[role="radiogroup"] > label {border:1px solid rgba(127,127,127,.3); border-radius:999px; padding:4px 12px 4px 8px !important;
-  background:rgba(127,127,127,.06); margin:0 !important;}
-div[role="radiogroup"] > label:has(input:checked) {background:#13985A; border-color:#13985A; color:#fff;}
-div[role="radiogroup"] > label:has(input:checked) p {color:#fff !important; font-weight:700;}
+/* ラジオは地方版風に：ふつうはチップ、メニューはタブ、並び順はセグメント */
+div[role="radiogroup"] {gap:8px !important; flex-wrap:nowrap; overflow-x:auto; scrollbar-width:none;}
+div[role="radiogroup"] > label {flex:none; background:#12161D; border:1px solid #222935; border-radius:10px;
+  padding:0 15px !important; min-height:44px; margin:0 !important; display:flex; align-items:center;}
+div[role="radiogroup"] > label > div:first-child {display:none !important;}
+div[role="radiogroup"] > label p {font-weight:700 !important; font-size:16px !important; color:#E8EDF3;}
+div[role="radiogroup"] > label:has(input:checked) {background:#fff; border-color:#fff;}
+div[role="radiogroup"] > label:has(input:checked) p {color:#0A0C10 !important;}
+.st-key-page div[role="radiogroup"] {gap:0 !important; border-bottom:1px solid #222935;}
+.st-key-page div[role="radiogroup"] > label {flex:1; justify-content:center; background:none; border:0; border-radius:0;
+  border-bottom:3px solid transparent; min-height:48px;}
+.st-key-page div[role="radiogroup"] > label p {color:#A9B4C2 !important; font-size:17px !important;}
+.st-key-page div[role="radiogroup"] > label:has(input:checked) {background:none; border-bottom-color:#13985A;}
+.st-key-page div[role="radiogroup"] > label:has(input:checked) p {color:#fff !important;}
+.st-key-view div[role="radiogroup"] {gap:0 !important; background:#12161D; border:1px solid #222935; border-radius:12px; padding:4px;}
+.st-key-view div[role="radiogroup"] > label {flex:1; justify-content:center; background:none; border:0; border-radius:9px;}
+.st-key-view div[role="radiogroup"] > label p {color:#A9B4C2 !important;}
+.st-key-view div[role="radiogroup"] > label:has(input:checked) {background:#13985A;}
+.st-key-view div[role="radiogroup"] > label:has(input:checked) p {color:#fff !important;}
+/* レース一覧のカード（地方版と同じ形） */
+.rcd {display:grid; grid-template-columns:68px minmax(0,1fr) auto; gap:10px; align-items:center; background:#12161D;
+  border:1px solid #222935; border-radius:14px; padding:13px 14px; color:#E8EDF3;}
+.rcd.done {opacity:.72;} .rcd.next {border-color:#13985A; box-shadow:0 0 0 1px #13985A inset;}
+.rcd .tm {font:800 25px/1 'Barlow Condensed','Arial Narrow',sans-serif; font-variant-numeric:tabular-nums;}
+.rcd .vn {display:inline-block; border-radius:6px; padding:1px 9px; font-weight:900; font-size:15px; color:#fff; margin-right:7px;}
+.rcd .rn {font:800 19px/1 'Barlow Condensed','Arial Narrow',sans-serif;}
+.rcd .nm {font-size:13px; color:#A9B4C2; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; margin-top:3px;}
+.rcd .pk {font-weight:700; font-size:15px; overflow-wrap:anywhere;} .rcd .pk em {font-style:normal; color:#3FD68A;}
+.rcd .pk .n {font:800 16px 'Barlow Condensed','Arial Narrow',sans-serif;}
+.rcd .tg {font-size:12px; font-weight:700; border-radius:5px; padding:1px 6px; background:#4B2E83; color:#E6DBFF; margin-right:3px;}
+.rcd .cf {width:44px; height:44px; border-radius:10px; display:grid; place-items:center; background:#2A3240; color:#C9D2DD;
+  font:800 27px/1 'Barlow Condensed','Arial Narrow',sans-serif;}
+.rcd .cf.S {background:#F2C230; color:#17130a;} .rcd .cf.A {background:#2F7FE8; color:#fff;}
+.rcd .cf.w {width:52px; height:auto; padding:7px 0; font:700 12px/1.3 'Noto Sans JP',sans-serif; text-align:center;}
+.rch {font-size:19px; font-weight:900; margin:22px 0 4px;}
+div[class*="st-key-rw_"] {position:relative; gap:0 !important;}
+div[class*="st-key-rc_"] {position:absolute !important; inset:0; z-index:3; margin:0 !important;}
+div[class*="st-key-rc_"] div, div[class*="st-key-rc_"] button {width:100% !important; height:100% !important;}
+div[class*="st-key-rc_"] button {opacity:0; cursor:pointer;}
+.vz text:not([fill]) {fill:currentColor;}
+.tf-g .ok, .bd-row .ok {color:#3FD68A !important;}
 .ul-foot {text-align:center; font-size:.7rem; opacity:.55; margin-top:28px; letter-spacing:.12em;}
 h1 {font-size: 1.45rem !important; margin-bottom: 0 !important;}
 /* カード */
@@ -148,14 +182,6 @@ details.dt summary {cursor:pointer; opacity:.7;}
 /* レース一覧のボタンを左寄せ */
 div.stButton > button {justify-content:flex-start; text-align:left; border-radius:12px;}
 div.stButton > button p {text-align:left;}
-/* レース一覧のカード（場ごとの色・自信度） */
-div[class*="st-key-rc_"] button {position:relative; min-height:78px; padding:10px 62px 10px 14px !important;
-  border-radius:14px !important; box-shadow:0 1px 4px rgba(0,0,0,.06);}
-div[class*="st-key-rc_"] button p {white-space:pre-line; font-size:1.02rem !important; line-height:1.45;}
-div[class*="st-key-rc_"] button p strong {font-size:1.12rem;}
-div[class*="st-key-rc_"] button::after {position:absolute; right:12px; top:50%; transform:translateY(-50%);
-  width:38px; height:38px; border-radius:10px; color:#fff; font-weight:900; font-size:1.25rem;
-  display:flex; align-items:center; justify-content:center; box-shadow:0 2px 6px rgba(0,0,0,.18);}
 .vlegend {display:flex; flex-wrap:wrap; gap:5px; align-items:center; margin:2px 0 8px;}
 .vlegend span {color:#fff; font-size:.75rem; font-weight:700; padding:2px 10px; border-radius:999px;}
 .vlegend span.cf {padding:2px 8px; border-radius:6px;} .vlegend small {opacity:.7; font-size:.72rem;}
@@ -728,28 +754,38 @@ _jst = dt.datetime.utcnow() + dt.timedelta(hours=9)
 st.markdown(f"""<div class="ulh"><h1><b><span>馬</span></b>LABO<em>中央版</em></h1>
 <span class="up">{_jst.month}/{_jst.day}（{"月火水木金土日"[_jst.weekday()]}）</span></div>""", unsafe_allow_html=True)
 
+page = st.radio("メニュー", ["予想", "おすすめ", "成績", "状態"], horizontal=True,
+                label_visibility="collapsed", key="page")
 with st.expander("⚙️ 設定（そのままでOK）"):
     budget = st.number_input("1レースの予算（円）", 500, 100000, 3000, step=500)
     mw = st.slider("オッズ（世間の評価）をどれだけ信じるか", 0.0, 1.0, 0.5, 0.05,
                    help="0 = AIの独自評価だけ ／ 1 = オッズだけ。プロの推奨は0.4〜0.6。")
     min_trio = st.slider("三連複の最低的中率（%）", 0.3, 5.0, 1.0, 0.1,
                          help="これより当たりにくい組み合わせは候補から外します") / 100
-
-page = st.radio("メニュー", ["🔮 予想", "⭐ おすすめ", "📈 成績", "🛠 状態"], horizontal=True,
-                label_visibility="collapsed", key="page")
-if page == "⭐ おすすめ":
+if page == "おすすめ":
     show_recommend_page(int(budget), mw)
     st.stop()
-if page == "📈 成績":
+if page == "成績":
     show_record_page(int(budget), mw)
     st.stop()
-if page == "🛠 状態":
+if page == "状態":
     show_status_page()
     st.stop()
 
-if "pred_date" not in st.session_state:
-    st.session_state["pred_date"] = default_date()
-date = st.date_input("開催日", key="pred_date")
+# 開催日はチップで選ぶ（前後1週間の土日＋今日）。それ以外の日は「ほかの日」から
+_today = dt.datetime.now(JST).date()
+_days = sorted({_today + dt.timedelta(days=k) for k in range(-8, 9)
+                if (_today + dt.timedelta(days=k)).weekday() in (5, 6) or k == 0})
+_lbl = lambda d: f"{d.month}/{d.day}（{'月火水木金土日'[d.weekday()]}）"
+_opts = [_lbl(d) for d in _days] + ["📅 ほかの日"]
+if "day_chip" not in st.session_state:
+    _dd = default_date()
+    st.session_state["day_chip"] = _lbl(_dd) if _dd in _days else _opts[0]
+_pick = st.radio("開催日", _opts, horizontal=True, label_visibility="collapsed", key="day_chip")
+if _pick == "📅 ほかの日":
+    date = st.date_input("開催日", value=default_date(), key="pred_date")
+else:
+    date = _days[_opts.index(_pick)]
 date_str = date.strftime("%Y%m%d")
 try:
     with st.spinner("レース一覧を取得中…"):
@@ -766,56 +802,57 @@ race_id = st.session_state.get("rid")
 
 # ================================================================ レース一覧
 if race_id not in race_by_id:
-    view = st.radio("並び順", ["⏰ 締切順", "🏟 競馬場別"], horizontal=True, label_visibility="collapsed")
-    venues_today = sorted({r["venue"] for r in races}, key=lambda v: [r["venue"] for r in races].index(v))
-    html_block('<div class="vlegend">' + "".join(
-        f'<span style="background:{VENUE_COLOR.get(v, "#64748b")}">{esc(v)}</span>' for v in venues_today)
-        + '<span class="cf" style="background:#d48800">S</span><span class="cf" style="background:#3b82f6">A</span>'
-        '<span class="cf" style="background:#9ca3af">B</span><small>＝自信度</small></div>')
-
+    view = st.radio("並び順", ["締切順", "競馬場別"], horizontal=True, label_visibility="collapsed", key="view")
     conf_sum = load_conf_summary(date_str)
     seen = st.session_state.get("conf_seen", {})
-    css = []
 
-    def race_button(r, highlight=False):
+    def race_card(r, highlight=False):
         state = race_state(r, date)
         rid = r["race_id"]
-        icon = "🏁" if state == "done" else ("🔜" if highlight else "🏇")
-        col = VENUE_COLOR.get(r["venue"], "#64748b")
-        c = seen.get(rid) or (conf_sum.get(rid) or {}).get("conf")
-        badge = (f'content:"{c}"; background:{CONF_BG[c]};' if c in CONF_BG
-                 else 'content:"予想前"; background:#cbd5e1; color:#334155 !important; font-size:.72rem !important; width:auto !important; padding:0 8px; white-space:nowrap; height:26px !important;')
-        bg = "" if highlight else f"background:{col}14 !important; color:inherit;"
-        css.append(f".st-key-rc_{rid} button {{border-left:8px solid {col} !important; {bg}"
-                   f"{'opacity:.62;' if state == 'done' else ''}}}"
-                   f".st-key-rc_{rid} button::after {{{badge}}}")
-        label = (f'{icon} **{r["time"] or "--:--"}**　**{r["venue"]} {r["race_no"]}R**\n'
-                 f'{r["name"]}\n{r["course"]}・{r["heads"] or "-"}頭')
-        if st.button(label, key=f"rc_{rid}", use_container_width=True,
-                     type="primary" if highlight else "secondary"):
-            st.session_state["rid"] = rid
-            st.rerun()
+        sm = conf_sum.get(rid) or {}
+        c = seen.get(rid) or sm.get("conf")
+        if c in ("S", "A", "B"):
+            cf = f'<span class="cf {c}">{c}</span>'
+        elif state == "done":
+            cf = '<span class="cf w">自信度<br>なし</span>'
+        else:
+            cf = '<span class="cf w">オッズ<br>待ち</span>'
+        pk = ""
+        if sm.get("hon"):
+            pv = (f'{sm["hon_win"] * 100:.1f}%' if sm.get("hon_win") is not None
+                  else f'3着内{sm.get("hon_top3", 0) * 100:.0f}%')
+            pk = f'<div class="pk"><em>◎</em> {sm["hon"]} {esc(sm.get("hon_name", ""))} <span class="n">{pv}</span></div>'
+        if sm.get("ana"):
+            pk += f'<div class="pk"><span class="tg">狙い目</span> {sm["ana"]} {esc(sm.get("ana_name", ""))}</div>'
+        col = VENUE_COLOR.get(r["venue"], "#566173")
+        cls = "rcd" + (" done" if state == "done" else "") + (" next" if highlight else "")
+        with st.container(key=f"rw_{rid}"):
+            html_block(f'<div class="{cls}"><span class="tm">{esc(r["time"] or "--:--")}</span><span>'
+                       f'<span class="vn" style="background:{col}">{esc(r["venue"])}</span><span class="rn">{r["race_no"]}R</span>'
+                       f'<div class="nm">{esc(r["name"])}・{esc(r["course"])}・{r["heads"] or "-"}頭</div>{pk}</span>{cf}</div>')
+            if st.button(f'{r["venue"]}{r["race_no"]}R を開く', key=f"rc_{rid}"):
+                st.session_state["rid"] = rid
+                st.rerun()
 
-    if view == "⏰ 締切順":
+    if view == "締切順":
         ordered = sorted(races, key=lambda r: (r["time"] or "99:99", r["venue"]))
         upcoming = [r for r in ordered if race_state(r, date) == "future"]
         done = [r for r in ordered if race_state(r, date) == "done"]
         if upcoming:
-            st.caption("これから発走（締切の早い順）")
+            html_block(f'<div class="rch">これから発走（{len(upcoming)}）</div>')
             for i, r in enumerate(upcoming):
-                race_button(r, highlight=(i == 0 and date == dt.datetime.now(JST).date()))
+                race_card(r, highlight=(i == 0 and date == dt.datetime.now(JST).date()))
         if done:
-            st.caption("発走済み（結果・成績の確認）")
+            html_block(f'<div class="rch">終了・発走済み（{len(done)}）</div>')
             for r in reversed(done) if upcoming else done:
-                race_button(r)
+                race_card(r)
     else:
         venues = sorted({r["venue"] for r in races}, key=lambda v: [r["venue"] for r in races].index(v))
-        venue = st.radio("競馬場", venues, horizontal=True)
+        venue = st.radio("競馬場", venues, horizontal=True, label_visibility="collapsed", key="venue_chip")
         for r in [r for r in races if r["venue"] == venue]:
-            race_button(r)
-    st.markdown("<style>" + "".join(css) + "</style>", unsafe_allow_html=True)
-    st.caption("右の印はAIの自信度（S＝鉄板級 ／ A＝自信あり ／ B＝混戦）。自動収集の前日・当日オッズで出しています。"
-               "「予想前」はまだオッズがないレース。レースを開くと最新のオッズで出し直します。")
+            race_card(r)
+    st.caption("右の四角はAIの自信度（S＝鉄板級 ／ A＝自信あり ／ B＝混戦）。◎の％は勝率、「狙い目」はAIの☆（人気薄で実力のわりに安い馬）。"
+               "自動収集の前日・当日オッズで出しています。レースを開くと最新のオッズで出し直します。")
     st.stop()
 
 # ================================================================ レース詳細

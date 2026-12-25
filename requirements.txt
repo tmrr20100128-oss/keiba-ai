@@ -1,4 +1,4 @@
-streamlit>=1.36
+streamlit>=1.42
 requests
 beautifulsoup4
 lxml

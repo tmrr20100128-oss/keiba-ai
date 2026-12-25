@@ -182,8 +182,11 @@ def update_summary(date: str, rid: str, at: str, pred) -> None:
     if old and SUMMARY_ORDER.index(old.get("at", "前日")) > SUMMARY_ORDER.index(at):
         return
     hon = max(pred.evals, key=lambda e: e.p_win)
+    ana = next((e for e in pred.evals if e.mark == "☆"), None)
     s["races"][rid] = {"conf": pred.confidence[:1], "at": at, "hon": hon.horse.umaban,
-                       "hon_name": hon.horse.name, "hon_top3": round(hon.p_top3, 3)}
+                       "hon_name": hon.horse.name, "hon_top3": round(hon.p_top3, 3),
+                       "hon_win": round(hon.p_win, 3),
+                       "ana": ana.horse.umaban if ana else None, "ana_name": ana.horse.name if ana else ""}
     s["updated_at"] = now_jst().isoformat(timespec="seconds")
     write_json(p, s)
 
