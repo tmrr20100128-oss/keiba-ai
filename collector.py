@@ -154,11 +154,12 @@ def cmd_entries(date: str) -> int:
         write_json(p, {"meta": {**meta(), "stage": stage, "draw_fixed": scraper.draw_fixed(info)},
                        "race": race_to_dict(info)}, gz=True)
         saved += 1
-        try:   # 前日オッズ（なければ予想オッズ）での自信度。レース一覧の表示用（成績の記録には使わない）
-            if len([h for h in info.horses if h.odds]) >= 3:
-                rdate = datetime.strptime(date, "%Y%m%d").date()
-                pred = model.predict(info, {}, {}, market_weight=0.5, race_date=rdate)
-                update_summary(date, rid, "前日" if stage == "eve" else "朝", pred)
+        try:   # 前日オッズでの自信度。オッズがまだ無い（土曜の朝など）ときはAIの能力評価だけで出す。
+               # レース一覧の表示用（成績の記録には使わない）
+            rdate = datetime.strptime(date, "%Y%m%d").date()
+            mw = 0.5 if len([h for h in info.horses if h.odds]) >= 3 else 0.0
+            pred = model.predict(info, {}, {}, market_weight=mw, race_date=rdate)
+            update_summary(date, rid, "前日" if stage == "eve" else "朝", pred)
         except Exception as ex:
             log_issue(date, "自信度まとめ失敗", rid, str(ex)[:200])
     return saved
