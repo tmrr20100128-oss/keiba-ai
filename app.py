@@ -67,6 +67,7 @@ div[role="radiogroup"] label:has(input:checked) p {color:#0A0C10 !important;}
 .rcd .nm {font-size:13px; color:#A9B4C2; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; margin-top:3px;}
 .rcd .pk {font-weight:700; font-size:15px; overflow-wrap:anywhere;} .rcd .pk em {font-style:normal; color:#3FD68A;}
 .rcd .pk .n {font:800 16px 'Barlow Condensed','Arial Narrow',sans-serif;}
+.rcd .sd {font-size:12px; font-weight:800; border:1px solid; border-radius:5px; padding:0 6px; margin-left:7px; vertical-align:2px;}
 .rcd .tg {font-size:12px; font-weight:700; border-radius:5px; padding:1px 6px; background:#4B2E83; color:#E6DBFF; margin-right:3px;}
 .rcd .cf {width:44px; height:44px; border-radius:10px; display:grid; place-items:center; background:#2A3240; color:#C9D2DD;
   font:800 27px/1 'Barlow Condensed','Arial Narrow',sans-serif;}
@@ -191,6 +192,22 @@ div.stButton > button p {text-align:left;}
 .vlegend span.cf {padding:2px 8px; border-radius:6px;} .vlegend small {opacity:.7; font-size:.72rem;}
 </style>
 """, unsafe_allow_html=True)
+
+
+def steadiness(heads, surface: str, class_text: str = ""):
+    """過去1,188レースの1番人気の3着内率から（全体67%）。
+    8〜10頭立ては78〜83%で堅め。芝14頭以上は57〜58%、ハンデ戦55%、障害で荒れやすい"""
+    try:
+        n = int(heads or 0)
+    except (TypeError, ValueError):
+        n = 0
+    if surface == "障" or "ハンデ" in (class_text or ""):
+        return ("荒れ注意", "#B45309")
+    if 0 < n <= 10:
+        return ("堅め", "#13985A")
+    if surface == "芝" and n >= 14:
+        return ("荒れ注意", "#B45309")
+    return None
 
 
 VENUE_COLOR = {"札幌": "#0891b2", "函館": "#0d9488", "福島": "#65a30d", "新潟": "#16a34a", "東京": "#2563eb",
@@ -911,10 +928,12 @@ if race_id not in race_by_id:
         if sm.get("ana"):
             pk += f'<div class="pk"><span class="tg">狙い目</span> {sm["ana"]} {esc(sm.get("ana_name", ""))}</div>'
         col = VENUE_COLOR.get(r["venue"], "#566173")
+        sd = steadiness(r.get("heads"), (r.get("course") or " ")[0], r.get("name", ""))
+        sd_html = f'<span class="sd" style="border-color:{sd[1]};color:{sd[1]}">{sd[0]}</span>' if sd else ""
         cls = "rcd" + (" done" if state == "done" else "") + (" next" if highlight else "")
         with st.container(key=f"rw_{rid}"):
             html_block(f'<div class="{cls}"><span class="tm">{esc(r["time"] or "--:--")}</span><span>'
-                       f'<span class="vn" style="background:{col}">{esc(r["venue"])}</span><span class="rn">{r["race_no"]}R</span>'
+                       f'<span class="vn" style="background:{col}">{esc(r["venue"])}</span><span class="rn">{r["race_no"]}R</span>{sd_html}'
                        f'<div class="nm">{esc(r["name"])}・{esc(r["course"])}・{r["heads"] or "-"}頭</div>{pk}</span>{cf}</div>')
             if st.button(f'{r["venue"]}{r["race_no"]}R を開く', key=f"rc_{rid}"):
                 st.session_state["rid"] = rid
@@ -938,7 +957,8 @@ if race_id not in race_by_id:
         venue = st.radio("競馬場", venues, horizontal=True, label_visibility="collapsed", key="venue_chip")
         for r in [r for r in races if r["venue"] == venue]:
             race_card(r)
-    st.caption("右の四角はAIの自信度（S＝鉄板級 ／ A＝自信あり ／ B＝混戦）。◎の％は勝率、「狙い目」はAIの☆（人気薄で実力のわりに安い馬）。"
+    st.caption("「堅め」＝8〜10頭立て（過去データで1番人気の3着内率が約8割）。「荒れ注意」＝芝14頭以上・ハンデ戦・障害（約5〜6割）。"
+               "右の四角はAIの自信度（S＝鉄板級 ／ A＝自信あり ／ B＝混戦）。◎の％は勝率、「狙い目」はAIの☆（人気薄で実力のわりに安い馬）。"
                "自動収集の前日・当日オッズで出しています。レースを開くと最新のオッズで出し直します。")
     st.stop()
 
@@ -1014,6 +1034,9 @@ if info.weather:
 if info.going:
     chips.append(f"馬場 {info.going}")
 chips.append(f"展開 {pred.pace_forecast}")
+_sd = steadiness(n_horses, info.surface, info.class_text)
+if _sd:
+    chips.append(f"{'🛡 堅め' if _sd[0] == '堅め' else '⚠ 荒れ注意'}のレース")
 if bias:
     chips.append(f"今日の馬場：{bias['text']}（{bias['n']}R分）")
 html_block(f"""<div class="kc">

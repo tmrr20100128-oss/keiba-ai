@@ -383,6 +383,8 @@ def _parse_race_header(soup: BeautifulSoup, race_id: str) -> RaceInfo:
         info.weather = m.group(1)
     if (m := re.search(r"馬場\s*[:：]\s*(\S+)", d1)):
         info.going = m.group(1)[0]
+    elif (g := going_from_text(d1)):
+        info.going = g
     info.class_text = d2
     if (m := re.search(r"(\d+)頭", d2)):
         info.field_size = int(m.group(1))
@@ -580,6 +582,12 @@ def draw_fixed(info: RaceInfo) -> bool:
 
 
 # ---------------------------------------------------------------- レース結果
+def going_from_text(t: str) -> str:
+    """「10:00発走 / ダ1200m 右 / 曇 / 重 / …」のように「馬場:」の見出しが無い書き方から馬場状態（良/稍/重/不）を取る"""
+    m = re.search(r"(?:^|[/／])\s*(良|稍重|稍|重|不良|不)\s*(?=[/／]|$)", t)
+    return m.group(1)[0] if m else ""
+
+
 def parse_corner(text: str) -> dict:
     """「1 (14,16)(3,5)13-(9,15)」のような通過順を {馬番: 順位} にする。
     かっこ内は横並び（同じ順位）、「-」「=」は差が開いたという印なので順位には関係ない"""
@@ -675,6 +683,12 @@ def get_result(race_id: str) -> Optional[dict]:
                       "last3f": last3f, "passing": passing})
     if not order or not any(o["rank"] == "1" for o in order):
         return None
+    d1 = soup.select_one(".RaceData01")
+    going = ""
+    if d1:
+        t1 = d1.get_text(" ", strip=True)
+        m = re.search(r"馬場\s*[:：]\s*(\S)", t1)
+        going = m.group(1) if m else going_from_text(t1)
     # 馬ごとの「コーナー通過順」欄が空のときは、下の「コーナー通過順位」の表から作る
     if not any(o["passing"] for o in order):
         corners = corner_positions(soup)
@@ -703,4 +717,4 @@ def get_result(race_id: str) -> Optional[dict]:
     order.sort(key=lambda o: (0, int(o["rank"])) if o["rank"].isdigit() else (1, 99))
     whole = soup.get_text(" ")
     pm = re.search(r"ペース\s*[:：]\s*([HMS])", whole)
-    return {"order": order, "payouts": payouts, "pace": pm.group(1) if pm else ""}
+    return {"order": order, "payouts": payouts, "pace": pm.group(1) if pm else "", "going": going}

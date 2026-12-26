@@ -490,6 +490,8 @@ def cmd_backfill(scan_days: int) -> int:
                 continue
             check_entries(ds, info)
             # 馬柱ページのオッズはレース確定後の最終オッズ → 予想時点の特徴量には使わない印を付ける
+            if not info.going and res.get("going"):
+                info.going = res["going"]      # 出馬表に馬場が無いときは結果ページの馬場を使う
             write_json(p, {"meta": {**meta(), "odds_type": "final_after_race"},
                            "race": race_to_dict(info), "result": res}, gz=True)
             saved += 1
