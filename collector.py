@@ -38,6 +38,9 @@ TIME_BUDGET_SEC = int(os.environ.get("TIME_BUDGET_SEC", "2400"))   # 1回の実�
 _started = time.time()
 
 
+DENIED_EXIT = 4             # 拒否された・休止中のときの終了コード（ループはこれを見て終わる）
+
+
 class AccessDenied(Exception):
     pass
 
@@ -537,14 +540,18 @@ def update_status(job: str, ok: bool, message: str) -> None:
 
 # ---------------------------------------------------------------- 入口
 COOLDOWN_HOURS = 3          # アクセスを拒否されたら、この時間は netkeiba に一切アクセスしない
-NET_JOBS = ("entries", "odds", "results", "hasraces", "backfill")
+NET_JOBS = ("entries", "odds", "results", "records", "hasraces", "backfill")
 
 
 def blocked_until():
     p = path("status.json")
-    v = (read_json(p).get("blocked_until") if os.path.exists(p) else None)
+    st = read_json(p) if os.path.exists(p) else {}
+    v = st.get("blocked_until")
     try:
         t = datetime.fromisoformat(v) if v else None
+        if t is None:          # 休止の記録がない古い形式：最後に拒否された時刻から数える
+            t = next((datetime.fromisoformat(e["at"]) + timedelta(hours=COOLDOWN_HOURS)
+                      for e in st.get("errors", []) if "拒否されたため停止" in e.get("message", "")), None)
     except ValueError:
         return None
     return t if t and t > now_jst() else None
@@ -565,7 +572,7 @@ def main(argv):
     if bu:   # 拒否された直後は、何度も叩かずに休む
         update_status(job, False, f"netkeibaにアクセスを拒否されたので {bu.strftime('%H:%M')} まで休止中")
         print("cooling down")
-        sys.exit(3 if job == "hasraces" else 0)
+        sys.exit(DENIED_EXIT)
     try:
         if job == "entries":
             # 引数なし：18時以降なら翌日分、朝なら当日分
@@ -587,6 +594,8 @@ def main(argv):
                     if f.endswith(".json") and f[:8] not in (date, yd):
                         m += cmd_records(f[:8])
                 msg += f"・成績 {m}件"
+            except AccessDenied:
+                raise
             except Exception as ex:
                 msg += f"・成績の計算失敗（{str(ex)[:80]}）"
         elif job == "records":
@@ -619,6 +628,7 @@ def main(argv):
         set_blocked()
         update_status(job, False, f"netkeibaにアクセスを拒否されたため停止しました（{ex}）。{COOLDOWN_HOURS}時間は再アクセスしません")
         print("access denied; stopped")
+        sys.exit(DENIED_EXIT)
     except Exception as ex:
         update_status(job, False, f"{type(ex).__name__}: {str(ex)[:200]}")
         traceback.print_exc()

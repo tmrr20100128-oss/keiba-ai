@@ -347,7 +347,14 @@ def show_kekka_page():
             "三連単の払戻率は72.5%なので、回収率は70%台が普通です。レース前に記録したオッズで予想しているため、オッズを記録できなかったレースは入りません。"
             "12/20までの分は、いまの予想方法であとから計算したものです。")
     if not rows:
-        st.info("今日の結果はまだありません。開催日は、発走の10〜30分後から順に反映されます。" if d == "今日" else "まだ記録がありません。")
+        try:
+            deny = next((e["at"] for e in (load_status() or {}).get("errors", []) if "拒否されたため停止" in e.get("message", "")), "")
+        except Exception:
+            deny = ""
+        if d == "今日" and deny[:10].replace("-", "") == today:
+            st.warning(f"今日はデータ元（netkeiba）にアクセスを断られたため、{deny[11:16]}で自動収集を止めています。時間をおいてから、もう一度だけ試します。それまで今日の結果は増えません。")
+        else:
+            st.info("今日の結果はまだありません。開催日は、発走の10〜30分後から順に反映されます。" if d == "今日" else "まだ記録がありません。")
         st.caption(note)
         return
     hit = lambda r: r["t3"][2] <= n

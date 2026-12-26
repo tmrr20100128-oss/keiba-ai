@@ -73,7 +73,9 @@ jobs:
           TIME_BUDGET_SEC: "2400"
           BACKFILL_SCAN_DAYS: "14"
           BACKFILL_UNTIL: "20220101"
-        run: python collector.py ${{ steps.pick.outputs.job }} ${{ github.event.inputs.arg }}
+        run: |
+          # 4 = netkeibaに拒否された（記録は残すので、失敗にはしない）
+          python collector.py ${{ steps.pick.outputs.job }} ${{ github.event.inputs.arg }} || [ $? -eq 4 ]
 
       - name: run loop (race day)
         if: steps.pick.outputs.job == 'loop'
@@ -81,11 +83,15 @@ jobs:
           DATA_DIR: data
           TIME_BUDGET_SEC: "600"
         run: |
-          python collector.py hasraces || { echo "no races today"; exit 0; }
+          python collector.py hasraces || { echo "no races today, or access denied"; exit 0; }
+          STOP=""
           END=${{ steps.pick.outputs.end }}
           while [ "$(TZ=Asia/Tokyo date +%H%M)" -lt "$END" ]; do
-            python collector.py odds || true
-            python collector.py results || true
+            for J in odds results; do
+              RC=0
+              python collector.py $J || RC=$?
+              if [ "$RC" -eq 4 ]; then STOP=1; break; fi   # 拒否されたら、このループは終わる
+            done
             cd data
             git add -A
             if ! git diff --cached --quiet; then
@@ -93,6 +99,7 @@ jobs:
               git push -q origin data || { git pull -q --rebase origin data && git push -q origin data; } || true
             fi
             cd ..
+            if [ -n "$STOP" ]; then echo "access denied; loop stopped"; break; fi
             sleep 240
           done
 
