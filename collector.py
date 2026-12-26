@@ -326,8 +326,10 @@ def cmd_results(date: str) -> int:
             break
         rid = r["race_id"]
         p = path("results", date, f"{rid}.json")
-        if local_result(date, rid):
-            continue
+        old = local_result(date, rid)
+        if old and (old.get("passing_checked") or any(o.get("passing") for o in old["order"])
+                    or (now.date() - datetime.strptime(date, "%Y%m%d").date()).days > 3):
+            continue      # 取得済み（通過順が抜けた直近の結果だけ、1回だけ取り直す）
         if date == now.strftime("%Y%m%d") and r.get("time"):
             hh, mm = map(int, r["time"].split(":"))
             post = datetime(int(date[:4]), int(date[4:6]), int(date[6:]), hh, mm, tzinfo=JST)
@@ -338,6 +340,7 @@ def cmd_results(date: str) -> int:
             continue      # まだ確定していない
         if not res["payouts"].get("3連単"):
             log_issue(date, "払戻欠損", rid, "3連単なし")
+        res["passing_checked"] = True
         write_json(p, {"meta": meta(), "result": res})
         saved += 1
     return saved

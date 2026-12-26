@@ -580,6 +580,50 @@ def draw_fixed(info: RaceInfo) -> bool:
 
 
 # ---------------------------------------------------------------- レース結果
+def parse_corner(text: str) -> dict:
+    """「1 (14,16)(3,5)13-(9,15)」のような通過順を {馬番: 順位} にする。
+    かっこ内は横並び（同じ順位）、「-」「=」は差が開いたという印なので順位には関係ない"""
+    pos, out, i = 1, {}, 0
+    t = re.sub(r"[^\d(),\-=*]", ",", text)
+    while i < len(t):
+        c = t[i]
+        if c == "(":
+            j = t.find(")", i)
+            j = len(t) if j < 0 else j
+            nums = [int(x) for x in re.findall(r"\d+", t[i + 1:j])]
+            for n in nums:
+                out.setdefault(n, pos)
+            pos += len(nums)
+            i = j + 1
+        elif c.isdigit():
+            m = re.match(r"\d+", t[i:])
+            out.setdefault(int(m.group()), pos)
+            pos += 1
+            i += len(m.group())
+        else:
+            i += 1
+    return out
+
+
+def corner_positions(soup) -> list:
+    """「コーナー通過順位」の表から、コーナーごとの {馬番: 順位} のリスト（通ったコーナーの順）"""
+    res = []
+    for tb in soup.find_all("table"):
+        ths = tb.find_all("th")
+        if not ths or not any("コーナー" in th.get_text() for th in ths):
+            continue
+        for tr in tb.find_all("tr"):
+            th, td = tr.find("th"), tr.find("td")
+            if th is None or td is None or "コーナー" not in th.get_text():
+                continue
+            d = parse_corner(td.get_text(" ", strip=True))
+            if len(d) >= 2:
+                res.append(d)
+        if res:
+            break
+    return res
+
+
 def result_complete(res: Optional[dict]) -> bool:
     """払戻が3連系までそろった、確定後の結果かどうか"""
     return bool(res and res["payouts"].get("3連複"))
@@ -631,6 +675,12 @@ def get_result(race_id: str) -> Optional[dict]:
                       "last3f": last3f, "passing": passing})
     if not order or not any(o["rank"] == "1" for o in order):
         return None
+    # 馬ごとの「コーナー通過順」欄が空のときは、下の「コーナー通過順位」の表から作る
+    if not any(o["passing"] for o in order):
+        corners = corner_positions(soup)
+        if corners:
+            for o in order:
+                o["passing"] = [c[o["umaban"]] for c in corners if o["umaban"] in c]
 
     payouts: dict = {}
     for tr in soup.find_all("tr"):
