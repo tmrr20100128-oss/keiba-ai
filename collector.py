@@ -536,10 +536,36 @@ def update_status(job: str, ok: bool, message: str) -> None:
 
 
 # ---------------------------------------------------------------- 入口
+COOLDOWN_HOURS = 3          # アクセスを拒否されたら、この時間は netkeiba に一切アクセスしない
+NET_JOBS = ("entries", "odds", "results", "hasraces", "backfill")
+
+
+def blocked_until():
+    p = path("status.json")
+    v = (read_json(p).get("blocked_until") if os.path.exists(p) else None)
+    try:
+        t = datetime.fromisoformat(v) if v else None
+    except ValueError:
+        return None
+    return t if t and t > now_jst() else None
+
+
+def set_blocked():
+    p = path("status.json")
+    st = read_json(p) if os.path.exists(p) else {"jobs": {}, "errors": []}
+    st["blocked_until"] = (now_jst() + timedelta(hours=COOLDOWN_HOURS)).isoformat(timespec="seconds")
+    write_json(p, st)
+
+
 def main(argv):
     job = argv[1] if len(argv) > 1 else "status"
     arg = argv[2] if len(argv) > 2 else ""
     today = now_jst().strftime("%Y%m%d")
+    bu = blocked_until() if job in NET_JOBS else None
+    if bu:   # 拒否された直後は、何度も叩かずに休む
+        update_status(job, False, f"netkeibaにアクセスを拒否されたので {bu.strftime('%H:%M')} まで休止中")
+        print("cooling down")
+        sys.exit(3 if job == "hasraces" else 0)
     try:
         if job == "entries":
             # 引数なし：18時以降なら翌日分、朝なら当日分
@@ -590,7 +616,8 @@ def main(argv):
         update_status(job, True, msg)
         print(msg)
     except AccessDenied as ex:
-        update_status(job, False, f"netkeibaにアクセスを拒否されたため停止しました（{ex}）")
+        set_blocked()
+        update_status(job, False, f"netkeibaにアクセスを拒否されたため停止しました（{ex}）。{COOLDOWN_HOURS}時間は再アクセスしません")
         print("access denied; stopped")
     except Exception as ex:
         update_status(job, False, f"{type(ex).__name__}: {str(ex)[:200]}")
