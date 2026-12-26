@@ -1,0 +1,36 @@
+name: jra-probe
+# 一時的：JRAのオッズページの作りを調べるため、数ページだけ保存する。調べ終わったら消す
+on:
+  push:
+    branches: [main]
+    paths: ["jra_probe_request.txt"]
+
+permissions:
+  contents: write
+
+concurrency:
+  group: collect
+  cancel-in-progress: false
+
+jobs:
+  probe:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: pip install requests
+      - name: probe
+        run: python jra_odds.py probe probe || true
+      - name: save to data branch
+        env:
+          TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          git config --global user.name "keiba-bot"
+          git config --global user.email "keiba-bot@users.noreply.github.com"
+          URL="https://x-access-token:${TOKEN}@github.com/${{ github.repository }}.git"
+          git clone --depth 1 --branch data "$URL" data
+          rm -rf data/probe && mkdir -p data/probe && cp -r probe/. data/probe/ 2>/dev/null || true
+          cd data && git add -A probe && git commit -m "jra probe" && git push origin data || echo "nothing"
