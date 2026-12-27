@@ -68,6 +68,7 @@ div[role="radiogroup"] label:has(input:checked) p {color:#0A0C10 !important;}
 .rcd .pk {font-weight:700; font-size:15px; overflow-wrap:anywhere;} .rcd .pk em {font-style:normal; color:#3FD68A;}
 .rcd .pk .n {font:800 16px 'Barlow Condensed','Arial Narrow',sans-serif;}
 .rcd .sd {font-size:12px; font-weight:800; border:1px solid; border-radius:5px; padding:0 6px; margin-left:7px; vertical-align:2px;}
+.rcd .tg.jk {background:#0F5132; color:#B7F5D0;}
 .rcd .tg {font-size:12px; font-weight:700; border-radius:5px; padding:1px 6px; background:#4B2E83; color:#E6DBFF; margin-right:3px;}
 .rcd .cf {width:44px; height:44px; border-radius:10px; display:grid; place-items:center; background:#2A3240; color:#C9D2DD;
   font:800 27px/1 'Barlow Condensed','Arial Narrow',sans-serif;}
@@ -120,7 +121,7 @@ h1 {font-size: 1.45rem !important; margin-bottom: 0 !important;}
 .bars {display:grid; grid-template-columns: 1fr 1fr; gap:4px 12px; margin-top:6px; font-size:.72rem;}
 .tag {white-space:nowrap; font-size:.68rem; font-weight:700; padding:1px 6px; border-radius:4px;}
 .tag-good {background:#ffe6a8; color:#7a4b00;} .tag-bad {background:#e5e7eb; color:#555;}
-.tag-st {background:#fde2e2; color:#8a1c1c;} .tag-mk {background:#dcfce7; color:#14532d;}
+.tag-jk {background:#0F5132; color:#B7F5D0;} .tag-st {background:#fde2e2; color:#8a1c1c;} .tag-mk {background:#dcfce7; color:#14532d;}
 .idx {display:inline-block; min-width:40px; text-align:center; border-radius:8px; padding:1px 6px; margin-top:3px;
       font-size:.95rem; font-weight:800; background:#eef2ff; color:#3730a3;}
 .idx small {display:block; font-size:.58rem; font-weight:600; color:#6366f1; margin-top:-2px;}
@@ -925,6 +926,9 @@ if race_id not in race_by_id:
             pv = (f'{sm["hon_win"] * 100:.1f}%' if sm.get("hon_win") is not None
                   else f'3着内{sm.get("hon_top3", 0) * 100:.0f}%')
             pk = f'<div class="pk"><em>◎</em> {sm["hon"]} {esc(sm.get("hon_name", ""))} <span class="n">{pv}</span></div>'
+        if sm.get("jiku"):
+            pk += (f'<div class="pk"><span class="tg jk">軸向き</span> {sm["jiku"]} {esc(sm.get("jiku_name", ""))} '
+                   f'<span class="n">{sm.get("jiku_odds")}倍</span></div>')
         if sm.get("ana"):
             pk += f'<div class="pk"><span class="tg">狙い目</span> {sm["ana"]} {esc(sm.get("ana_name", ""))}</div>'
         col = VENUE_COLOR.get(r["venue"], "#566173")
@@ -957,7 +961,7 @@ if race_id not in race_by_id:
         venue = st.radio("競馬場", venues, horizontal=True, label_visibility="collapsed", key="venue_chip")
         for r in [r for r in races if r["venue"] == venue]:
             race_card(r)
-    st.caption("「堅め」＝8〜10頭立て（過去データで1番人気の3着内率が約8割）。「荒れ注意」＝芝14頭以上・ハンデ戦・障害（約5〜6割）。"
+    st.caption("「軸向き」＝単勝2倍未満の1番人気（過去データで3着以内が約84%。当たりやすいがオッズは安い）。「堅め」＝8〜10頭立て（過去データで1番人気の3着内率が約8割）。「荒れ注意」＝芝14頭以上・ハンデ戦・障害（約5〜6割）。"
                "右の四角はAIの自信度（S＝鉄板級 ／ A＝自信あり ／ B＝混戦）。◎の％は勝率、「狙い目」はAIの☆（人気薄で実力のわりに安い馬）。"
                "自動収集の前日・当日オッズで出しています。レースを開くと最新のオッズで出し直します。")
     st.stop()
@@ -1018,6 +1022,7 @@ forms = model.build_formations(pred, trio_odds, tri_odds, int(budget))
 drawn = scraper.draw_fixed(info)
 waku_of = {e.horse.umaban: (e.horse.waku or waku_from_umaban(e.horse.umaban, n_horses)) for e in pred.evals}
 mark_of = {e.horse.umaban: e.mark for e in pred.evals}
+_jk = model.jiku_horse(pred)
 
 
 def num(u, small=True):
@@ -1034,6 +1039,8 @@ if info.weather:
 if info.going:
     chips.append(f"馬場 {info.going}")
 chips.append(f"展開 {pred.pace_forecast}")
+if _jk:
+    chips.append(f"🎯 軸向き {_jk.horse.umaban}番（単勝{_jk.horse.odds}倍）")
 _sd = steadiness(n_horses, info.surface, info.class_text)
 if _sd:
     chips.append(f"{'🛡 堅め' if _sd[0] == '堅め' else '⚠ 荒れ注意'}のレース")
@@ -1170,6 +1177,8 @@ with tab1:
             tags += '<span class="tag tag-st">出遅れ注意</span>'
         if e.makuri >= 2:
             tags += '<span class="tag tag-mk">捲れる</span>'
+        if _jk and e.horse.umaban == _jk.horse.umaban:
+            tags += '<span class="tag tag-jk">🎯 軸向き</span>'
         if e.wet_today and e.going_runs and e.going_fit >= 0.06:
             tags += '<span class="tag tag-mk">道悪◎</span>'
         elif e.wet_today and e.going_runs and e.going_fit <= -0.06:

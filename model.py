@@ -838,6 +838,18 @@ class Formation:
         return self.per * self.points
 
 
+JIKU_ODDS = 2.0   # 単勝2倍未満の1番人気は、過去1,188Rで3着内83.7%（12頭以下なら87%）
+
+
+def jiku_horse(pred: "Prediction"):
+    """3着以内に約8割来る「軸向き」の馬（単勝2倍未満の1番人気）。オッズが無ければ None"""
+    hs = [e for e in pred.evals if e.horse.odds]
+    if len(hs) < 5:
+        return None
+    fav = min(hs, key=lambda e: e.horse.odds)
+    return fav if fav.horse.odds < JIKU_ODDS else None
+
+
 def build_formations(pred: "Prediction", trio_odds: dict, tri_odds: dict, budget: int = 3000) -> list:
     """AIの印からフォーメーション馬券を組み立てる（1点ずつ同じ金額で買う形）"""
     evals = pred.evals
@@ -905,12 +917,27 @@ def build_formations(pred: "Prediction", trio_odds: dict, tri_odds: dict, budget
     if ana:
         forms.append(make("ana", "穴", "三連複", [ana, [hon, tai], [hon, tai, tan] + ren],
                           "☆の人気薄が3着以内に来る高配当シナリオ"))
+    # 軸向きの馬がいるとき：その馬を軸にした三連複の流し（相手はAIが選ぶ6頭＝15点）。
+    # 人気順で相手を選ぶ流しは過去データで回収率83〜87%だった。AIの相手選びで上回れるかを記録して確かめる（未検証）
+    jk = jiku_horse(pred)
+    if jk:
+        a = jk.horse.umaban
+        aite = [x for x in [tai, hon, tan] + ren + ana if x != a]
+        for e in sorted(evals, key=lambda e: -e.p_top3):
+            if len(dict.fromkeys(aite)) >= 6:
+                break
+            if e.horse.umaban != a:
+                aite.append(e.horse.umaban)
+        aite = list(dict.fromkeys(aite))[:6]
+        forms.append(make("jiku", "軸向き流し", "三連複", [[a], aite, aite],
+                          f"単勝{jk.horse.odds}倍の{a}番を軸に、AIが選んだ相手{len(aite)}頭へ流す（未検証。成績で確かめ中）"))
     forms = [f for f in forms if f]
 
     # 予算配分（本線40%・対抗20%・三連複30%・穴10%）
-    share = {"main": 0.4, "rival": 0.2, "trio": 0.3, "ana": 0.1}
+    share = {"main": 0.4, "rival": 0.2, "trio": 0.3, "ana": 0.1, "jiku": 0.3}
+    tot = sum(share.get(f.key, 0.1) for f in forms) or 1.0   # 軸向き流しが増えても合計が予算に収まるように
     for f in forms:
-        f.per = max(100, int(budget * share.get(f.key, 0.1) / f.points) // 100 * 100)
+        f.per = max(100, int(budget * share.get(f.key, 0.1) / tot / f.points) // 100 * 100)
         score = 0.6 * min(f.prob / 0.3, 1.0) + 0.4 * min(f.ev / 1.3, 1.0)
         f.rank = "S" if score >= 0.7 else ("A" if score >= 0.45 else "B")
 

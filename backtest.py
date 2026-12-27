@@ -16,7 +16,7 @@ import model
 RECORD_FILE = os.path.join(os.path.dirname(os.path.abspath(__file__)), "records.json")
 # 買い目の種類（フォーメーション単位）
 GROUPS = [("fuku", "◎の複勝"), ("ana_fuku", "☆の複勝"), ("main", "三連単 本線"), ("rival", "三連単 対抗"),
-          ("trio", "三連複 本線"), ("ana", "三連複 穴")]
+          ("trio", "三連複 本線"), ("ana", "三連複 穴"), ("jiku", "三連複 軸向き流し")]
 
 
 # ---------------------------------------------------------------- 的中判定
