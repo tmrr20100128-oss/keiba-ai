@@ -77,7 +77,8 @@ def run(data_dir: str, read_json, dict_to_race) -> dict:
                 + [("近走を着順だけで評価", "pos:1.0"), ("近走を着順7：着差3", "pos:0.7"),
                    ("近走を着順2：着差8", "pos:0.2"), ("近走を着差だけで評価", "pos:0.0")]
                 + [("展開を加えた版（前の0.25）", "add:pace:0.25"),
-                   ("道悪の得意不得意を加えた版", "add:going"), ("回りの苦手×外枠を加えた版", "add:turngate")])
+                   ("道悪の得意不得意を加えた版", "add:going"), ("回りの苦手×外枠を加えた版", "add:turngate"),
+                   ("騎手の強化・弱化を加えた版", "add:jchange:0.15")])
     acc = {name: {"n": 0, "win": 0, "top3": 0, "ll": {k: 0.0 for k in KS},
                   "h": {"前半": [0, 0, 0], "後半": [0, 0, 0]}, "per": []} for name, _ in variants}
     fav = {"n": 0, "win": 0, "top3": 0}

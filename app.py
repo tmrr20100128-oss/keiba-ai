@@ -121,7 +121,7 @@ h1 {font-size: 1.45rem !important; margin-bottom: 0 !important;}
 .bars {display:grid; grid-template-columns: 1fr 1fr; gap:4px 12px; margin-top:6px; font-size:.72rem;}
 .tag {white-space:nowrap; font-size:.68rem; font-weight:700; padding:1px 6px; border-radius:4px;}
 .tag-good {background:#ffe6a8; color:#7a4b00;} .tag-bad {background:#e5e7eb; color:#555;}
-.tag-jk {background:#0F5132; color:#B7F5D0;} .tag-st {background:#fde2e2; color:#8a1c1c;} .tag-mk {background:#dcfce7; color:#14532d;}
+.tag-jk {background:#0F5132; color:#B7F5D0;} .tag-jr {background:#fde68a; color:#78350f;} .tag-st {background:#fde2e2; color:#8a1c1c;} .tag-mk {background:#dcfce7; color:#14532d;}
 .idx {display:inline-block; min-width:40px; text-align:center; border-radius:8px; padding:1px 6px; margin-top:3px;
       font-size:.95rem; font-weight:800; background:#eef2ff; color:#3730a3;}
 .idx small {display:block; font-size:.58rem; font-weight:600; color:#6366f1; margin-top:-2px;}
@@ -565,13 +565,14 @@ model.JOCKEY_STATS = load_jockey_stats()
 
 
 def jockey_line(name):
-    s = model.jockey_stat(name)
+    _, s = model.find_jockey(name)
     if not s or not s.get("rides"):
         return f"騎手 {name}：過去データにまだ騎乗記録がありません（騎手ランクで評価）"
     r = s["rides"]
     t3 = s["top3"] / r * 100
     diff = (s["top3"] - s["exp_top3"]) / r * 100
-    return (f"騎手 {name}：{r}騎乗・勝率{s['win'] / r * 100:.0f}%・3着内{t3:.0f}%"
+    rk = model.jockey_rank(name)
+    return (f"騎手 {name}{f'（ランク{rk}）' if rk else ''}：{r}騎乗・勝率{s['win'] / r * 100:.0f}%・3着内{t3:.0f}%"
             f"（人気から見た期待より{diff:+.0f}%）{'・騎乗数が少ないので参考程度' if r < 30 else ''}")
 
 
@@ -660,6 +661,7 @@ def show_status_page():
     st.progress(min(hist / need, 1.0), text=f"機械学習の試験開始まで：{hist:,} / {need:,} レース")
     st.markdown("**モデル**：現行モデル（ルールベース＋市場ブレンド）で運用中。機械学習はデータが貯まってから試験を始めます。")
     show_validation()
+    show_jockey_ranking()
     if s.get("errors"):
         with st.expander(f"⚠️ エラー履歴（{len(s['errors'])}件）"):
             st.dataframe(pd.DataFrame(s["errors"]), hide_index=True, use_container_width=True)
@@ -674,6 +676,31 @@ def load_validation():
         return r.json() if r.status_code == 200 else {}
     except Exception:
         return {}
+
+
+def show_jockey_ranking():
+    """騎手ランキング（自動収集の過去データから）"""
+    js = (model.JOCKEY_STATS or {}).get("jockeys", {})
+    rows = []
+    for name, v in js.items():
+        if not v.get("rides"):
+            continue
+        rk = model.jockey_rank(name)
+        sk = model.jockey_skill(name)
+        rows.append({"ランク": rk or "-", "騎手": name, "騎乗": v["rides"],
+                     "勝率": f"{v['win'] / v['rides'] * 100:.1f}%", "3着内率": f"{v['top3'] / v['rides'] * 100:.1f}%",
+                     "人気以上の力": f"{(sk - 1) * 100:+.0f}%" if sk else "-",
+                     "_k": ("SABCD-".index(rk or "-"), -v["top3"] / v["rides"])})
+    if not rows:
+        return
+    rows.sort(key=lambda r: r["_k"])
+    for r in rows:
+        r.pop("_k")
+    with st.expander(f"🏇 騎手ランキング（{len(rows)}人）"):
+        st.caption("ランクは3着内率（乗った回数が少ない騎手は平均に寄せて計算）の順位。30回以上乗った騎手の上位10%がS、次の20%がA、"
+                   "真ん中40%がB、次の20%がC、下位10%がD。「人気以上の力」は、乗った馬の人気から期待される3着内の回数より"
+                   "どれだけ多く3着以内に来たか（＋なら人気薄でも持ってくる騎手）。馬カードの「騎手強化／騎手弱化」はこの差で判定。")
+        st.dataframe(pd.DataFrame(rows), hide_index=True, use_container_width=True)
 
 
 def show_validation():
@@ -1177,6 +1204,12 @@ with tab1:
             tags += '<span class="tag tag-st">出遅れ注意</span>'
         if e.makuri >= 2:
             tags += '<span class="tag tag-mk">捲れる</span>'
+        if e.jk_rank in ("S", "A"):
+            tags += f'<span class="tag tag-jr">騎手{e.jk_rank}</span>'
+        if e.jk_change > 0:
+            tags += '<span class="tag tag-jk">騎手強化</span>'
+        elif e.jk_change < 0:
+            tags += '<span class="tag tag-st">騎手弱化</span>'
         if _jk and e.horse.umaban == _jk.horse.umaban:
             tags += '<span class="tag tag-jk">🎯 軸向き</span>'
         if e.wet_today and e.going_runs and e.going_fit >= 0.06:

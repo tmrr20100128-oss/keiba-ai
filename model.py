@@ -49,6 +49,7 @@ W = dict(
     # 計算と表示は残し、毎晩の検証で「展開を加えた版」と比べ続ける
     going=0.0,    # 道悪の得意不得意（今は表示だけ＝0。検証で効けば重みを付ける）
     turngate=0.0, # 回りが苦手な馬の外枠（今は表示だけ＝0）
+    jchange=0.0,  # 乗り替わりで騎手が上手く/下手になった（今は表示だけ＝0。検証中）
     extra=0.50,   # 試験導入のファクター（距離変化・回り・季節・乗り替わり）。機械学習の検証で見直す
     bias=0.60,    # 今日の馬場傾向
 )
@@ -73,6 +74,56 @@ def jockey_stat(name: str) -> Optional[dict]:
         if k.lstrip("▲△☆◇★") == name.lstrip("▲△☆◇★"):
             return v
     return None
+
+
+def find_jockey(name: str):
+    """騎手の成績を名前で探す。過去走の騎手はフルネーム（内田博幸）、出馬表は短縮（内田博）なので前方一致でも探す"""
+    if not name or not JOCKEY_STATS:
+        return None, None
+    js = JOCKEY_STATS.get("jockeys", {})
+    n = name.lstrip("▲△☆◇★")
+    if n in js:
+        return n, js[n]
+    for k, v in js.items():
+        if k.lstrip("▲△☆◇★") == n:
+            return k, v
+    cand = [k for k in js if len(k) >= 2 and n.startswith(k.lstrip("▲△☆◇★"))]
+    if cand:
+        k = max(cand, key=len)
+        return k, js[k]
+    return None, None
+
+
+def jockey_skill(name: str):
+    """人気から期待される以上に3着以内へ持ってくる力（1.0が平均）。乗り数が少ないうちは1.0に寄せる"""
+    _, st_ = find_jockey(name)
+    if not st_ or st_.get("exp_top3") is None:
+        return None
+    return (st_["top3"] + 20) / (st_["exp_top3"] + 20)
+
+
+_RANK_CACHE = {}
+
+
+def jockey_rank(name: str):
+    """騎手ランク（S/A/B/C/D）。3着内率（乗り数が少ないうちは平均に寄せた値）の順位で、
+    30回以上乗った騎手の上位10%がS、次の20%がA、真ん中40%がB、次の20%がC、下位10%がD"""
+    _, st_ = find_jockey(name)
+    if not st_ or not st_.get("rides"):
+        return None
+    key = id(JOCKEY_STATS)
+    if key not in _RANK_CACHE:
+        base = JOCKEY_STATS.get("base", 0.22)
+        rates = sorted((v["top3"] + base * JOCKEY_PRIOR_RIDES) / (v["rides"] + JOCKEY_PRIOR_RIDES)
+                       for v in JOCKEY_STATS.get("jockeys", {}).values() if v.get("rides", 0) >= 30)
+        if len(rates) < 10:
+            return None
+        q = lambda f: rates[min(len(rates) - 1, int(len(rates) * f))]
+        _RANK_CACHE.clear()
+        _RANK_CACHE[key] = (base, q(0.9), q(0.7), q(0.3), q(0.1))
+    base, s_, a_, b_, c_ = _RANK_CACHE[key]
+    r = (st_["top3"] + base * JOCKEY_PRIOR_RIDES) / (st_["rides"] + JOCKEY_PRIOR_RIDES)
+    return "S" if r >= s_ else "A" if r >= a_ else "B" if r >= b_ else "C" if r >= c_ else "D"
 
 
 def jockey_score(name: str) -> float:
@@ -209,6 +260,8 @@ class HorseEval:
     idx_ai: float = 0.0           # AI指数：能力指数に今回の条件（適性・展開・騎手など）を加えたもの
     past_idx: list = field(default_factory=list)   # 近走ごとの走破指数（近い順、無いレースは None）
     # スタートの特徴（今は表示だけ。予想には入れていない）
+    jk_rank: Optional[str] = None # 騎手ランク S〜D
+    jk_change: int = 0            # 乗り替わり：+1＝騎手強化、-1＝騎手弱化（表示だけ）
     going_fit: float = 0.0        # 道悪（重・不良）での走りが良馬場より良いほど＋（表示だけ）
     going_runs: int = 0           # 道悪で走ったレース数
     wet_today: bool = False       # 今回が稍重〜不良か
@@ -369,9 +422,18 @@ def evaluate(info: RaceInfo, market_weight: float = 0.5, bias: Optional[dict] = 
         # 4) 騎手
         j = h.jockey or ""
         e.jockey = jockey_score(j)
-        if h.past and h.past[0].jockey and j and not h.past[0].jockey.startswith(j[:2]):
+        e.jk_rank = jockey_rank(j)
+        if h.past and h.past[0].jockey and j and not h.past[0].jockey.startswith(j.lstrip("▲△☆◇★")[:2]):
             if e.jockey >= 0.3:
                 e.comments.append(f"トップ騎手 {j} に乗り替わり")
+            # 乗り替わりの強化/弱化（人気以上に走らせる力の差。中央1,188Rの集計では、
+            # 人気薄の弱化は複勝回収35〜37%、上位人気の強化は3着内62%（継続53%）。表示だけ・検証中）
+            sc, sp = jockey_skill(j), jockey_skill(h.past[0].jockey)
+            if sc is not None and sp is not None:
+                if sc - sp >= 0.15:
+                    e.jk_change = 1
+                elif sp - sc >= 0.15:
+                    e.jk_change = -1
 
         # 5) 枠（確定後のみ）
         if h.waku and n >= 8 and info.distance:
@@ -511,7 +573,7 @@ def evaluate(info: RaceInfo, market_weight: float = 0.5, bias: Optional[dict] = 
                    + W["freshness"] * e.freshness + W["age"] * e.age + W["last3f"] * e.last3f
                    + W["extra"] * e.extra + W["bias"] * e.bias
                    + W.get("going", 0.0) * (e.going_fit if e.wet_today else 0.0)
-                   + W.get("turngate", 0.0) * e.turngate)
+                   + W.get("turngate", 0.0) * e.turngate + W.get("jchange", 0.0) * e.jk_change)
 
     # --- 市場勝率（人気薄の過大評価を補正）
     inv = [(1 / e.horse.odds) ** 1.12 if e.horse.odds else None for e in evals]
