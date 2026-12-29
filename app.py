@@ -661,6 +661,7 @@ def show_status_page():
     st.progress(min(hist / need, 1.0), text=f"機械学習の試験開始まで：{hist:,} / {need:,} レース")
     st.markdown("**モデル**：現行モデル（ルールベース＋市場ブレンド）で運用中。機械学習はデータが貯まってから試験を始めます。")
     show_validation()
+    show_weakness()
     show_jockey_ranking()
     if s.get("errors"):
         with st.expander(f"⚠️ エラー履歴（{len(s['errors'])}件）"):
@@ -676,6 +677,33 @@ def load_validation():
         return r.json() if r.status_code == 200 else {}
     except Exception:
         return {}
+
+
+def show_weakness():
+    """弱点分析と穴馬の選び方の検証（毎晩の自動検証の結果）"""
+    import requests
+    try:
+        r = requests.get(f"{DATA_RAW}/stats/weakness.json", timeout=15)
+        w = r.json() if r.status_code == 200 else {}
+    except Exception:
+        w = {}
+    if not w.get("races"):
+        return
+    with st.expander(f"🔍 予想の弱点分析・穴馬の検証（{w['races']}レース）"):
+        st.caption(f"{w.get('from', '')}〜{w.get('to', '')}のレースで、オッズを使わないAIの評価を確かめた結果。{w.get('note', '')}")
+        st.markdown("**外れ方の分類**")
+        st.dataframe(pd.DataFrame(w["misses"]), hide_index=True, use_container_width=True)
+        st.markdown("**条件別の◎の3着内率**")
+        st.dataframe(pd.DataFrame(w["by_cond"]), hide_index=True, use_container_width=True)
+        st.markdown("**◎の人気別**")
+        st.dataframe(pd.DataFrame(w["by_pop"]), hide_index=True, use_container_width=True)
+        st.markdown("**AIの勝率と実際の勝率（近いほど確率が正確）**")
+        st.dataframe(pd.DataFrame(w["calibration"]), hide_index=True, use_container_width=True)
+        st.markdown("**穴馬の選び方（6番人気以下から1レース1頭）**")
+        st.dataframe(pd.DataFrame(w["ana_picks"]), hide_index=True, use_container_width=True)
+        b = w.get("ana_better_than_market") or []
+        st.markdown("→ " + ("市場より良かった選び方：" + "、".join(b) if b
+                           else "今のところ、オッズ（市場）より良い穴馬の選び方は見つかっていません。穴馬AIは検証で上回るまで画面に出しません。"))
 
 
 def show_jockey_ranking():

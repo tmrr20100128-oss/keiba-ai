@@ -439,6 +439,14 @@ def cmd_validate() -> int:
     out["model_version"] = model.MODEL_VERSION
     out["updated_at"] = now_jst().isoformat(timespec="seconds")
     write_json(path("stats", "validation.json"), out)
+    try:   # 弱点分析と穴馬の選び方の検証（stats/weakness.json）
+        import weakness
+        wk = weakness.run(DATA_DIR, read_json, dict_to_race)
+        wk["model_version"] = model.MODEL_VERSION
+        wk["updated_at"] = now_jst().isoformat(timespec="seconds")
+        write_json(path("stats", "weakness.json"), wk)
+    except Exception as ex:
+        log_issue(now_jst().strftime("%Y%m%d"), "弱点分析失敗", "", str(ex)[:200])
     return out.get("races", 0)
 
 
