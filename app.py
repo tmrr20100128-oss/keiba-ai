@@ -13,6 +13,10 @@ import scraper
 import model
 import viz
 import backtest
+try:
+    import anaba
+except ImportError:      # numpy が無い環境でも、今までの画面は動くように
+    anaba = None
 
 # 自動収集データの置き場所（GitHub の data ブランチ）
 DATA_REPO = "tmrr20100128-oss/keiba-ai"
@@ -506,8 +510,7 @@ def show_record_page(budget, mw):
         st.dataframe(pd.DataFrame(rows), hide_index=True, use_container_width=True)
         if "honmei_rank" in df:
             def rates(col):
-                r = df[col].dropna().astype(str)
-                r = r[r != "-"]
+                r = df[col].dropna().astype(str)      # "-"＝結果の速報（上位の馬だけ）に載っていない＝着外として数える
                 n = len(r)
                 if not n:
                     return None
@@ -526,6 +529,9 @@ def show_record_page(budget, mw):
                 st.markdown("**◎本命 vs 1番人気**")
                 st.dataframe(pd.DataFrame(comp), hide_index=True, use_container_width=True)
                 st.caption("1番人気＝世間の本命。◎の数字がこれを上回れば、AIが世間より見る目があるということ。")
+
+    st.markdown("**🔎 新AI・穴馬候補の成績（実戦）**")
+    show_ana_records(list(auto.values()))
 
     with st.expander("レースごとの明細"):
         det = df.sort_values(["date", "venue", "race_no"], ascending=[False, True, True])
@@ -660,6 +666,8 @@ def show_status_page():
     need = 3000
     st.progress(min(hist / need, 1.0), text=f"機械学習の試験開始まで：{hist:,} / {need:,} レース")
     st.markdown("**モデル**：現行モデル（ルールベース＋市場ブレンド）で運用中。機械学習はデータが貯まってから試験を始めます。")
+    show_ana_validation()
+    show_db()
     show_validation()
     show_weakness()
     show_jockey_ranking()
@@ -667,6 +675,184 @@ def show_status_page():
         with st.expander(f"⚠️ エラー履歴（{len(s['errors'])}件）"):
             st.dataframe(pd.DataFrame(s["errors"]), hide_index=True, use_container_width=True)
     st.caption(f"最終更新：{s.get('updated_at', '')[:16].replace('T', ' ')}")
+
+
+@st.cache_data(ttl=1800, show_spinner=False)
+def load_stats(name):
+    """自動収集が作る統計ファイル（新AIのモデル・検証結果・データベースのまとめ）"""
+    import requests
+    try:
+        r = requests.get(f"{DATA_RAW}/stats/{name}.json", timeout=15)
+        return r.json() if r.status_code == 200 else {}
+    except Exception:
+        return {}
+
+
+ANA_CSS = """<style>
+.an{border:1px solid #222935;background:#12161D;border-radius:12px;padding:12px;margin:0 0 10px;color:#E8EDF3}
+.an.on{border-color:#7C4DFF}
+.an-h{display:flex;align-items:center;gap:8px;flex-wrap:wrap}.an-h b{font-size:1.02rem}
+.an-s{margin-left:auto;text-align:right;font:800 26px/1 'Barlow Condensed','Arial Narrow',sans-serif}.an-s small{font:500 11px/1 'Noto Sans JP',sans-serif;color:#A9B4C2;display:block;margin-top:3px}
+.an-m{display:flex;gap:14px;flex-wrap:wrap;font-size:.84rem;color:#C9D2DD;margin:8px 0 2px}.an-m b{color:#fff}
+.an h5{font-size:.8rem;margin:10px 0 2px;padding:0;color:#A9B4C2;font-weight:700}.an ul{margin:0 0 0 1.1em;padding:0;font-size:.86rem;line-height:1.6}
+.an-g{display:grid;grid-template-columns:6.4em 1fr 2.6em;gap:3px 8px;align-items:center;font-size:.78rem;margin-top:4px}
+.an-g i{display:block;height:8px;border-radius:3px;background:#222935;position:relative;overflow:hidden}.an-g i span{position:absolute;top:0;bottom:0}
+.an-g em{font-style:normal;text-align:right}.an .res,.an-t .res{white-space:nowrap;display:inline-block}
+.an-t{width:100%;border-collapse:collapse;font-size:.84rem;color:#E8EDF3}.an-t th{color:#A9B4C2;font-weight:500;font-size:.72rem;text-align:right;padding:4px 3px}
+.an-t th:first-child,.an-t td:first-child{text-align:left}.an-t td{border-top:1px solid #222935;padding:7px 3px;text-align:right;white-space:nowrap}
+.an-t td:first-child{white-space:normal}.an-t tr.on td{background:#1D1836}
+.an-b{display:inline-block;border-radius:6px;padding:1px 7px;font-size:.72rem;font-weight:800;background:#4B2A7A;color:#EADFFF}.an-b.w{background:#13985A;color:#fff}.an-b.g{background:#2A3240;color:#C9D2DD}
+</style>"""
+
+
+def show_ana_tab(pred, info, bias, date, num, rank_of):
+    if anaba is None:
+        st.info("この環境では穴馬AIを計算できません（numpy がありません）。")
+        return
+    anaba.set_model(load_stats("ana_model"))
+    try:
+        a = anaba.analyze(info, bias, date)
+    except Exception as ex:
+        st.warning(f"穴馬AIの計算に失敗しました：{ex}")
+        return
+    if not a:
+        st.info("単勝オッズと馬番がそろうと表示します。穴馬AIは人気と実力の差を見るので、オッズが無いと計算できません。")
+        return
+    html_block(ANA_CSS)
+    if info.odds_status in ("yoso", "NG", ""):
+        st.caption("ℹ️ 今は予想オッズで計算しています。発売後のオッズで変わります。")
+    order = sorted(pred.evals, key=lambda e: -e.p_win)
+    ai_rank = {e.horse.umaban: i for i, e in enumerate(order, 1)}
+    ev_of = {e.horse.umaban: e for e in pred.evals}
+    res = lambda u: f'<span class="res">{esc(rank_of[u])}着</span>' if u in rank_of else ""
+    v = load_stats("ana_validation")
+    show = bool(v.get("ana_ok"))          # 人気だけで選ぶより良いと確かめられるまで、穴馬候補は出さない
+    low = sorted([x for x in a["horses"] if x["ana"] is not None], key=lambda x: -x["ana"])
+    cand = [x for x in low if x["cand"] and show]
+    li = lambda L: "<ul>" + "".join(f"<li>{esc(t)}</li>" for t in L) + "</ul>"
+
+    def card(x, i):
+        g = x["groups"]
+        bars = ""
+        for k, v in g.items():
+            w = min(abs(v) / .6, 1) * 50
+            side, c = ("left:50%", "#3FD68A") if v >= 0 else ("right:50%", "#FF8A7D")
+            bars += (f'<div>{esc(k)}</div><i><span style="{side};width:{w:.0f}%;background:{c}"></span></i>'
+                     f'<em style="color:{c}">{v:+.2f}</em>')
+        both = ai_rank.get(x["umaban"], 99) <= 5
+        both_tag = '<span class="an-b w">両方が高評価</span>'
+        return (f'<div class="an{" on" if x["cand"] else ""}"><div class="an-h"><span class="small">{i}位</span>{num(x["umaban"])}<b>{esc(x["name"])}</b>'
+                f'{"<span class=an-b>穴馬候補</span>" if x["cand"] else ""}{both_tag if both and x["cand"] else ""}{res(x["umaban"])}'
+                f'<span class="an-s">{x["score"]}<small>穴スコア</small></span></div>'
+                f'<div class="an-m"><span>3着以内 <b>{x["ana"] * 100:.0f}%</b></span><span>人気からの期待 {x["market3"] * 100:.0f}%</span>'
+                f'<span>単勝 {esc(x["odds"])}倍（{esc(x["pop"])}番人気）</span></div>'
+                + (f'<h5>評価した理由</h5>{li(x["reasons"])}' if x["reasons"] else "")
+                + (f'<h5>好走するための条件（近走からの目安）</h5>{li(x["conds"])}' if x["conds"] else "")
+                + f'<h5>リスク</h5>{li(x["risks"])}<h5>項目ごとの上げ下げ</h5><div class="an-g">{bars}</div></div>')
+    if show:
+        st.markdown(f"##### 穴馬候補ランキング（{len(cand)}頭）")
+        st.caption("6番人気以下のうち、3着以内の見込みが20%以上で、人気から期待される確率を上回る馬だけを候補にします。")
+        if not cand:
+            st.info("このレースに条件を満たす穴馬はいません。無理に穴を狙わないほうがよいレースです。")
+        if cand:
+            html_block("".join(card(x, i) for i, x in enumerate(cand, 1)))
+        rest = [x for x in low if not x["cand"]][:3]
+        if rest:
+            with st.expander("候補に届かなかった上位の馬"):
+                html_block("".join(card(x, i) for i, x in enumerate(rest, len(cand) + 1)))
+
+    st.markdown("##### 総合評価（今のAIと新しいAIの比較）")
+    rows = ""
+    n_rank = {x["umaban"]: i for i, x in enumerate(a["horses"], 1)}
+    on = {x["umaban"] for x in cand}
+    for x in a["horses"]:
+        u = x["umaban"]
+        e, tag = ev_of[u], ""
+        if n_rank[u] <= 3 and ai_rank[u] <= 3 or u in on and ai_rank[u] <= 5:
+            tag = '<span class="an-b w">両方が高評価</span>'
+        elif u in on:
+            tag = '<span class="an-b">穴馬候補</span>'
+        sc = f'<td>{x["score"] if x["score"] is not None else "-"}</td>' if show else ""
+        rows += (f'<tr{" class=on" if u in on else ""}><td>{num(u)} {mk(e.mark) if e.mark else ""} {esc(x["name"])} {tag} {res(u)}</td>'
+                 f'<td>{esc(x["pop"])}人気<br><span class="small">{esc(x["odds"])}倍</span></td>'
+                 f'<td>{ai_rank[u]}位<br><span class="small">{e.p_top3 * 100:.0f}%</span></td>'
+                 f'<td>{n_rank[u]}位<br><span class="small">{x["p3"] * 100:.0f}%</span></td>{sc}</tr>')
+    html_block(f'<table class="an-t"><tr><th>馬</th><th>人気</th><th>今のAI<br>3着内</th><th>新AI<br>3着内</th>{"<th>穴<br>スコア</th>" if show else ""}</tr>{rows}</table>')
+    st.caption(f"新AI＝人気を出発点に、過去のレースで効いた分だけ材料で上げ下げしたもの（{a['version']}・試験中）。印や買い目は、今までどおり「今のAI」で計算しています。")
+    if v.get("honmei"):
+        h = v["honmei"]
+        st.caption(f"過去{v['races']}レースの検証で、◎が3着以内に来た割合：今のAI {h['今のAI']['3着内的中率']}%・新AI {h['新AI']['3着内的中率']}%・1番人気 {h['人気だけ']['3着内的中率']}%。")
+        if not show:
+            c_, m_ = v["ana"]["新しい穴馬候補"], v["ana"].get("人気だけで同じ頭数", {})
+            st.caption(f"穴馬AIは検証中で、まだ出していません。3着内率が {c_['3着内率']}% で、人気順に同じ頭数を選んだ場合の {m_.get('3着内率', '-')}% を上回れていないためです。上回ったら自動で表示します。")
+
+
+def show_ana_validation():
+    v = load_stats("ana_validation")
+    st.markdown("##### 🔎 新AI・穴馬AIの検証（改善前と改善後）")
+    if not v.get("honmei"):
+        st.caption("まだ検証結果がありません。毎晩の過去データ集めのあとに自動で作られます。")
+        return
+    d_ = lambda x: f"{str(x)[:4]}/{str(x)[4:6]}/{str(x)[6:]}"
+    st.caption(f"{d_(v['train_from'])}からのデータで学習し、その後の{d_(v['from'])}〜{d_(v['to'])}の{v['races']}レースで採点（時系列・4回に分けて学習し直し）。"
+               f"使用中のモデル：{v.get('using', '')}")
+    if not v.get("adopted", True):
+        st.warning("最新の学習は成績が基準に届かなかったので、前のモデルを使い続けています。")
+    df = pd.DataFrame([{"": k, **{a: b for a, b in x.items() if "_" not in a}} for k, x in v["honmei"].items()])
+    st.dataframe(df, hide_index=True, use_container_width=True)
+    st.caption(f"◎の3着内率：新AIは今のAIより {v['diff']['差']:+}ポイント（誤差±{v['diff']['誤差']}）、1番人気と比べると {v['diff_market']['差']:+}ポイント（誤差±{v['diff_market']['誤差']}）。"
+               "外れ度は小さいほど、確率が実際に近い。")
+    st.markdown("**穴馬（6番人気以下）**")
+    st.dataframe(pd.DataFrame([{"": k, **x} for k, x in v["ana"].items()]), hide_index=True, use_container_width=True)
+    st.caption(f"人気だけで同じ頭数を選んだ場合との3着内率の差：{v['ana_diff']['差']:+}ポイント（誤差±{v['ana_diff']['誤差']}）。"
+               + ("はっきり上回ったので、予想画面に出しています。" if v.get("ana_ok") else "はっきり上回るまで、予想画面には出しません。")
+               + "発見率＝3着以内に来た6番人気以下の馬のうち、何%を候補にできていたか。")
+    with st.expander("くわしい内訳（スコア別・人気別・オッズ別・確率の一致）"):
+        for t, k in (("穴スコアと実際の3着内率", "score"), ("穴馬候補の人気別", "ana_pop"), ("穴馬候補のオッズ別", "ana_odds")):
+            st.markdown(f"**{t}**")
+            st.dataframe(pd.DataFrame(v[k]), hide_index=True, use_container_width=True)
+        for t, k in (("◎の人気別", "pop"), ("◎のオッズ別", "odds")):
+            st.markdown(f"**{t}（今のAI／新AI）**")
+            st.dataframe(pd.DataFrame([{"AI": m, **x} for m in ("今のAI", "新AI") for x in v[k][m]]), hide_index=True, use_container_width=True)
+        st.markdown("**予想した確率 → 実際の3着内率**")
+        st.dataframe(pd.DataFrame(v["calib"]), hide_index=True, use_container_width=True)
+    st.caption("※ " + v.get("note", ""))
+
+
+def show_db():
+    v = load_stats("db")
+    st.markdown("##### 🗄 データベース（SQLite）")
+    if not v.get("months"):
+        st.caption("毎晩の処理で、月ごとのデータベースが作られます。")
+        return
+    st.dataframe(pd.DataFrame([{"月": f"{m['月'][:4]}/{m['月'][4:]}", "レース": m["races"], "出走馬": m["runners"], "オッズ": m["odds"],
+                                "予想": m["predictions"], "穴馬AI": m["ana"], "容量": f"{m['容量'] / 1e6:.1f}MB"} for m in v["months"][::-1]]),
+                 hide_index=True, use_container_width=True)
+    st.caption("GitHub の data ブランチ（db フォルダ）に保存しているので、アプリを再起動しても消えません。")
+
+
+def show_ana_records(recs):
+    """実戦（レース前のオッズ）での新AI・穴馬候補の成績"""
+    L = [r for r in recs if isinstance(r.get("ana"), dict)]
+    if not L:
+        st.caption("まだ記録がありません。開催日の結果が出ると自動で追加されます。")
+        return
+    ok = lambda r: str(r) in ("1", "2", "3")
+    pc = lambda a, b: f"{a / b * 100:.0f}%" if b else "-"
+    n = len(L)
+    rows = [{"": "今のAIの◎", "レース数": n, "1着": pc(sum(str(r.get("honmei_rank")) == "1" for r in L), n),
+             "3着以内": pc(sum(ok(r.get("honmei_rank")) for r in L), n)},
+            {"": "新AIの◎", "レース数": n, "1着": pc(sum(str(r["ana"]["win"][1]) == "1" for r in L), n),
+             "3着以内": pc(sum(ok(r["ana"]["top3"][1]) for r in L), n)}]
+    st.dataframe(pd.DataFrame(rows), hide_index=True, use_container_width=True)
+    C = [x for r in L for x in r["ana"]["cand"]]
+    S = [r for r in L if r.get("ana_fuku_spent")]
+    rows = [{"": "穴馬候補（検証中）", "頭数": len(C), "3着以内": pc(sum(ok(x[1]) for x in C), len(C)),
+             "複勝回収率": pc(sum(x[5] for x in C) / 100, len(C))},
+            {"": "今の☆", "頭数": len(S), "3着以内": pc(sum(bool(r["ana_fuku_hit"]) for r in S), len(S)),
+             "複勝回収率": pc(sum(r["ana_fuku_ret"] for r in S), sum(r["ana_fuku_spent"] for r in S))}]
+    st.dataframe(pd.DataFrame(rows), hide_index=True, use_container_width=True)
+    st.caption("レース前に記録したオッズで計算し、学習に使っていない日のレースだけを数えています。☆の複勝は記録を始めたのが後なので、対象のレースが違います。数百頭たまるまでは、偶然で大きく動きます。")
 
 
 @st.cache_data(ttl=1800, show_spinner=False)
@@ -1204,7 +1390,11 @@ html_block(f"""<div class="kc"><div class="small" style="font-weight:700">🧠 A
 <div style="margin-top:8px;font-size:.88rem">{esc(pred.summary)}</div>
 <div class="small" style="margin-top:4px">{esc(pred.pace_comment)}</div></div>""")
 
-tab1, tab2, tab_g, tab_my, tab3, tab4 = st.tabs(["🐎 出走馬", "🎯 買い目", "📈 グラフ", "🙋 マイ馬券", "📊 分析", "📘 使い方"])
+tab1, tab2, tab_ana, tab_g, tab_my, tab3, tab4 = st.tabs(["🐎 出走馬", "🎯 買い目", "🆚 新AI", "📈 グラフ", "🙋 マイ馬券", "📊 分析", "📘 使い方"])
+
+# ---------------------------------------------------------------- 新AIとの比較（穴馬候補は、検証で人気順を上回ったときだけ出る）
+with tab_ana:
+    show_ana_tab(pred, info, bias, date, num, rank_of)
 
 # ---------------------------------------------------------------- 出走馬
 with tab1:

@@ -6,6 +6,8 @@
   python collector.py odds     [YYYYMMDD]   オッズのスナップショット＋その時点のAI予想を記録（10分ごと）
   python collector.py results  [YYYYMMDD]   着順・払戻
   python collector.py backfill [日数]       過去レースを少しずつ取得（学習用）
+  python collector.py ana                   新AI・穴馬AIの学習と検証（ネットへのアクセスなし）
+  python collector.py db                    SQLite への蓄積（ネットへのアクセスなし）
   python collector.py status                状態ファイルの更新だけ
 
 保存先は環境変数 DATA_DIR（既定 ./data）。1レース1ファイルの日付別保存で、過去ファイルは書き換えない。
@@ -28,6 +30,11 @@ import scraper
 import model
 import backtest
 import validate
+import store
+try:
+    import anaba               # numpy が無い環境では、新AIだけ休む（今までの処理は止めない）
+except ImportError:
+    anaba = None
 from scraper import RaceInfo, Horse, PastRace
 
 JST = timezone(timedelta(hours=9))
@@ -129,6 +136,69 @@ def check_entries(date: str, info: RaceInfo) -> None:
         log_issue(date, "頭数不一致", rid, f"取得{len(info.horses)} / 表記{info.field_size}")
     if not rid.startswith(date[:4]):
         log_issue(date, "レースID不整合", rid, "")
+
+
+# ---------------------------------------------------------------- 新AI・穴馬AI（model.py とは独立）
+def load_ana_model():
+    """毎晩学習したモデルがあれば使う（無ければプログラムに同梱のもの）"""
+    p = os.path.join(DATA_DIR, "stats", "ana_model.json")
+    if anaba and os.path.exists(p):
+        anaba.set_model(read_json(p))
+
+
+def ana_analyze(info, bias, rdate):
+    """新AIの分析。騎手の成績表はここだけで使い、今までの予想の計算には影響させない"""
+    if not anaba:
+        return None
+    keep = model.JOCKEY_STATS
+    try:
+        p = os.path.join(DATA_DIR, "stats", "jockeys.json")
+        model.JOCKEY_STATS = read_json(p) if os.path.exists(p) else keep
+        return anaba.analyze(info, bias, rdate)
+    finally:
+        model.JOCKEY_STATS = keep
+
+
+def ana_block(a) -> dict:
+    return {"version": a["version"], "horses": [
+        {"umaban": x["umaban"], "score": x["score"], "p": round(x["ana"], 5), "market": round(x["market3"], 5), "cand": x["cand"],
+         "reasons": x["reasons"], "risks": x["risks"]} for x in a["horses"] if x["ana"] is not None]}
+
+
+def ana_record(info, bias, rdate, result):
+    """成績用：新AIの◎と穴馬候補が実際にどうだったか。学習に使った日のレースは記録しない"""
+    a = ana_analyze(info, bias, rdate)
+    if not a or int(rdate.strftime("%Y%m%d")) <= a["trained_to"]:
+        return None
+    rank = {o["umaban"]: str(o["rank"]) for o in result["order"]}
+    fuku = {c[0]: yen for c, yen in result["payouts"].get("複勝", [])}
+    row = lambda x, p: [x["umaban"], rank.get(x["umaban"], "着外"), x["pop"], x["odds"], round(p, 4), fuku.get(x["umaban"], 0)]
+    best = max(a["horses"], key=lambda x: x["p1"])
+    return {"version": a["version"], "win": row(best, best["p1"]), "top3": row(a["horses"][0], a["horses"][0]["p3"]),
+            "cand": [row(x, x["ana"]) for x in a["horses"] if x["cand"]],
+            "low_top3": sum(1 for x in a["horses"] if x["ana"] is not None and fuku.get(x["umaban"]))}
+
+
+def cmd_ana() -> str:
+    if not anaba:
+        return "numpyが無いため休み"
+    mdl, bt = anaba.build(DATA_DIR, read_json, dict_to_race)
+    bt["updated_at"] = now_jst().isoformat(timespec="seconds")
+    p = path("stats", "ana_model.json")
+    bt["adopted"] = bool(bt["ok"])
+    if bt["ok"]:                   # 一番新しい期間で今のAIや人気より悪くなったら、前のモデルのまま使う
+        write_json(p, mdl)
+    old = read_json(p) if os.path.exists(p) else None
+    bt["using"] = f'{old["method"]}/{old["trained_to"]}' if old else "同梱モデル"
+    write_json(path("stats", "ana_validation.json"), bt)
+    return f'{bt["races"]}R{"" if bt["ok"] else "（成績が基準に届かず、前のモデルを継続）"}'
+
+
+def cmd_db() -> str:
+    out = store.build(DATA_DIR, read_json)
+    out["updated_at"] = now_jst().isoformat(timespec="seconds")
+    write_json(path("stats", "db.json"), out)
+    return f'{len(out["months"])}か月分（更新{out["updated"]}）'
 
 
 # ---------------------------------------------------------------- 出馬表
@@ -316,10 +386,33 @@ def record_prediction(date: str, rid: str, bucket: str, snap: dict, races: list 
                         for g, ts in (("main", pred.main), ("rival", pred.rival),
                                       ("longshot", pred.longshot), ("trio", pred.trio_value)) for t in ts],
         }
+    out["meta"]["model_version"] = model.MODEL_VERSION
+    try:       # 新AI・穴馬AI（今までの予想とは別に記録。失敗しても今までの記録は残す）
+        a = ana_analyze(info, bias, rdate)
+        if a:
+            out["models"]["D_新AI"] = {"version": a["version"], "confidence": "", "tickets": [], "horses": [
+                {"umaban": x["umaban"], "odds": x["odds"], "p_win": round(x["p1"], 5), "p_top2": round(x["p2"], 5),
+                 "p_top3": round(x["p3"], 5), "mark": ""} for x in a["horses"]]}
+            out["ana"] = ana_block(a)
+    except Exception as ex:
+        log_issue(date, "新AIの記録失敗", rid, str(ex)[:200])
     write_json(path("predictions", date, f"{rid}_{BUCKET_CODE[bucket]}.json.gz"), out, gz=True)
 
 
 # ---------------------------------------------------------------- 結果
+def partial_result(date: str, rid: str, res: dict) -> bool:
+    """結果に上位の馬しか入っていないか（出馬表の頭数と比べる）"""
+    ent = load_entries(date, rid)
+    return bool(ent) and len(res.get("order", [])) < 0.75 * len(ent["race"].get("horses", []))
+
+
+def waited(p: str, minutes: int) -> bool:
+    try:
+        return now_jst() - datetime.fromisoformat(read_json(p)["meta"]["fetched_at"]) >= timedelta(minutes=minutes)
+    except Exception:
+        return True
+
+
 def cmd_results(date: str) -> int:
     races = guard(scraper.get_race_list, date)
     saved = 0
@@ -330,7 +423,10 @@ def cmd_results(date: str) -> int:
         rid = r["race_id"]
         p = path("results", date, f"{rid}.json")
         old = local_result(date, rid)
-        if old and (old.get("passing_checked") or any(o.get("passing") for o in old["order"])
+        if old and partial_result(date, rid, old) and waited(p, 30) and (
+                now.date() - datetime.strptime(date, "%Y%m%d").date()).days <= 3:
+            pass          # 確定直後で上位の馬しか載っていなかった結果は、30分以上あけて取り直す
+        elif old and (old.get("passing_checked") or any(o.get("passing") for o in old["order"])
                     or (now.date() - datetime.strptime(date, "%Y%m%d").date()).days > 3):
             continue      # 取得済み（通過順が抜けた直近の結果だけ、1回だけ取り直す）
         if date == now.strftime("%Y%m%d") and r.get("time"):
@@ -372,7 +468,8 @@ def cmd_records(date: str) -> int:
     rp = path("records", f"{date}.json")
     recs = read_json(rp) if os.path.exists(rp) else {}
     done = sorted(f[:12] for f in os.listdir(rdir))
-    pending = [r for r in done if r not in recs or "t3" not in recs[r]]
+    need_ana = lambda r: anaba is not None and "ana" not in r
+    pending = [r for r in done if r not in recs or "t3" not in recs[r] or need_ana(recs[r])]
     if not pending:
         return 0
     try:
@@ -392,7 +489,8 @@ def cmd_records(date: str) -> int:
         ent = load_entries(date, rid)
         if not result or not snap or ent is None:
             if rid in recs:
-                recs[rid]["t3"] = None
+                recs[rid].setdefault("t3", None)
+                recs[rid].setdefault("ana", None)
                 added += 1
             continue
         info = dict_to_race(ent["race"])
@@ -416,16 +514,27 @@ def cmd_records(date: str) -> int:
             h.popularity = i
         target = next((r for r in races if r["race_id"] == rid), None)
         bias = model.bias_for(target, races, lambda x: local_result(date, x)) if target else None
+        try:
+            ana = ana_record(info, bias, datetime.strptime(date, "%Y%m%d").date(), result)
+        except Exception as ex:
+            log_issue(date, "新AIの成績失敗", rid, str(ex)[:200])
+            ana = None
+        if rid in recs and "t3" in recs[rid]:      # 今までの成績は変えずに、新AIの欄だけ足す
+            recs[rid]["ana"] = ana
+            added += 1
+            continue
         pred = model.predict(info, snap.get("trio", {}), snap.get("trifecta", {}), market_weight=0.5,
                              budget=RECORD_BUDGET, bias=bias,
                              race_date=datetime.strptime(date, "%Y%m%d").date())
         if rid in recs:                # 前に記録したレースは、成績を変えずに「結果」タブ用の欄だけ足す
             recs[rid]["t3"] = backtest.trifecta_row(pred, result)
+            recs[rid]["ana"] = ana
             added += 1
             continue
         rec = backtest.evaluate(pred, result, date, RECORD_BUDGET)
         rec["odds_bucket"] = snap.get("meta", {}).get("bucket", "")
         rec["source"] = "auto"
+        rec["ana"] = ana
         recs[rid] = rec
         added += 1
     if added:
@@ -585,6 +694,10 @@ def main(argv):
     job = argv[1] if len(argv) > 1 else "status"
     arg = argv[2] if len(argv) > 2 else ""
     today = now_jst().strftime("%Y%m%d")
+    try:
+        load_ana_model()
+    except Exception:
+        pass
     bu = blocked_until() if job in NET_JOBS else None
     if bu:   # 拒否された直後は、何度も叩かずに休む
         update_status(job, False, f"netkeibaにアクセスを拒否されたので {bu.strftime('%H:%M')} まで休止中")
@@ -633,8 +746,17 @@ def main(argv):
                 msg += f"・検証 {cmd_validate()}R"
             except Exception as ex:
                 msg += f"・検証の失敗（{str(ex)[:80]}）"
+            for label, fn in (("新AI", cmd_ana), ("DB", cmd_db)):
+                try:
+                    msg += f"・{label} {fn()}"
+                except Exception as ex:
+                    msg += f"・{label}の失敗（{str(ex)[:80]}）"
         elif job == "validate":
             msg = f"検証 {cmd_validate()}R"
+        elif job == "ana":
+            msg = f"新AI {cmd_ana()}"
+        elif job == "db":
+            msg = f"DB {cmd_db()}"
         elif job == "jockeys":
             msg = f"騎手成績 {cmd_jockeys()}人"
         else:
