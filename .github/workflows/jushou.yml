@@ -1,0 +1,36 @@
+name: jushou-fetch
+# 一時的：重賞の過去10年分を取る。取り終わったら消す
+on:
+  push:
+    branches: [main]
+    paths: ["jushou_request.txt"]
+
+permissions:
+  contents: write
+
+concurrency:
+  group: collect
+  cancel-in-progress: false
+
+jobs:
+  fetch:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: pip install -r requirements.txt
+      - name: fetch
+        run: python jushou.py jushou/kinpai || true
+      - name: save to data branch
+        env:
+          TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          git config --global user.name "keiba-bot"
+          git config --global user.email "keiba-bot@users.noreply.github.com"
+          URL="https://x-access-token:${TOKEN}@github.com/${{ github.repository }}.git"
+          git clone --depth 1 --branch data "$URL" data
+          mkdir -p data/jushou && cp -r jushou/. data/jushou/ 2>/dev/null || true
+          cd data && git add -A jushou && git commit -m "jushou fetch" && git push origin data || echo "nothing"
