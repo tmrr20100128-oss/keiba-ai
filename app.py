@@ -15,6 +15,7 @@ import scraper
 import model
 import viz
 import backtest
+import trackbias
 try:
     import anaba
 except ImportError:      # numpy が無い環境でも、今までの画面は動くように
@@ -688,6 +689,47 @@ def load_stats(name):
         return r.json() if r.status_code == 200 else {}
     except Exception:
         return {}
+
+
+@st.cache_data(ttl=3600, show_spinner=False)
+def trackbias_params():
+    return load_stats("trackbias")
+
+
+def show_trackbias(r0, races, info, evs):
+    """本日のトラックバイアス（表示だけ。検証で効果が出るまで予想には入れない）"""
+    prm = trackbias_params()
+    with st.expander("📊 本日のトラックバイアス（参考・予想には未使用）"):
+        if not prm:
+            st.caption("基準の値を夜の検証で作っています。明日から表示されます。")
+            return
+        b = trackbias.today_bias(r0, races, fetch_result_cached, prm)
+        if not b:
+            st.caption(f"このレースより前に、同じ{info.venue}の{info.surface}のレースがまだ2つ以上終わっていないため、判定していません。")
+            return
+        sc = trackbias.scores(b)
+        cells = "".join(f'<div style="flex:1;min-width:46%;background:#12161D;border:1px solid #222935;border-radius:8px;padding:6px 8px">'
+                        f'<div class="small">{k}</div><div style="font:800 1.3rem/1.2 sans-serif">{sc[k]}</div></div>'
+                        for k in ("前有利度", "差し有利度", "内枠有利度", "外枠有利度"))
+        html_block(f'<div style="display:flex;flex-wrap:wrap;gap:6px">{cells}</div>'
+                   f'<div class="small" style="margin-top:6px">50がふつう、65以上・35以下を偏りありとしています。信頼度：{sc["信頼度"]}／分析したレース：{sc["分析レース数"]}R'
+                   f'（今日のこのレースより前の{esc(info.venue)}・{esc(info.surface)}だけ）</div>')
+        st.write(trackbias.comment(b))
+        n = len(evs)
+        ai_rank = {e.horse.umaban: i + 1 for i, e in enumerate(sorted(evs, key=lambda e: -e.total))}
+        picks = []
+        for e in evs:
+            h = e.horse
+            pop = h.popularity or ai_rank.get(h.umaban, 99)
+            f = trackbias.fit(h, n, b)
+            if pop >= 6 and f >= 0.05:
+                picks.append((f, h, pop, trackbias.reasons(h, n, b)))
+        if picks:
+            st.markdown("**馬場に合いそうな人気薄**")
+            for f, h, pop, rs in sorted(picks, key=lambda x: -x[0])[:5]:
+                st.write(f"{h.umaban}番 {h.name}（{'人気' if h.popularity else 'AI'}{pop}番手）：{'、'.join(rs) or '前・内の両方で少しずつ合う'}")
+        st.caption("過去1,620レースで確かめたところ、今日の偏りに合う人気薄は人気どおりの成績で、"
+                   "予想に足すとかえって悪くなりました。そのため予想には入れていません。")
 
 
 WR_CSS = """<style>
@@ -1366,6 +1408,8 @@ html_block(f"""<div class="kc">
 <div class="kc-hd" style="margin-top:10px"><span class="small">AI自信度</span>
 <span class="conf conf-{conf}">{conf}</span><span class="small">{esc(pred.confidence[1:])}</span></div>
 </div>""")
+
+show_trackbias(r0, races, info, pred.evals)
 
 notes = []
 if not drawn:

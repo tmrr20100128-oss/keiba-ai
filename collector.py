@@ -556,6 +556,13 @@ def cmd_validate() -> int:
         write_json(path("stats", "winrate_validation.json"), rep)
     except Exception as ex:
         log_issue(now_jst().strftime("%Y%m%d"), "勝率モデル失敗", "", str(ex)[:200])
+    try:   # トラックバイアス：画面用の基準値と検証（stats/trackbias.json、予想には入れず表示だけ）
+        import trackbias
+        prm, tbr = trackbias.build(DATA_DIR, read_json, dict_to_race)
+        write_json(path("stats", "trackbias.json"), {**prm, "validation": tbr,
+                                                     "updated_at": now_jst().isoformat(timespec="seconds")})
+    except Exception as ex:
+        log_issue(now_jst().strftime("%Y%m%d"), "トラックバイアス検証失敗", "", str(ex)[:200])
     try:   # 弱点分析と穴馬の選び方の検証（stats/weakness.json）
         import weakness
         wk = weakness.run(DATA_DIR, read_json, dict_to_race)
