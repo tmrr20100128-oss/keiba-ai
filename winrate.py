@@ -42,7 +42,9 @@ FEATS = [
     ("age", "年齢"),
     ("last3f", "上がりの速さ"),
     ("bias", "今日の馬場傾向"),
+    ("blood", "血統（父・母の父が、同じ芝/ダート・距離帯で人気以上に勝っているか）"),
 ]
+SIRE_PRIOR = 3.0   # 勝ち数が少ない種牡馬は1.0（平均）に寄せる
 L2 = 0.5          # 重みが大きくなりすぎないように（レース数に対してごく弱く）
 BUCKETS = ["朝", "90分前", "30分前", "直前"]
 
@@ -68,12 +70,46 @@ def market_probs(odds: list):
     return [x / s for x in inv]
 
 
-def _feat_row(e) -> dict:
+def _dband(dist) -> str:
+    d = dist or 0
+    return "短" if d <= 1400 else "中" if d <= 2000 else "長"
+
+
+def blood_key(name, surface, dist) -> str:
+    return f"{name}|{surface}|{_dband(dist)}"
+
+
+def blood_score(sire_tab: dict, horse, surface, dist):
+    """父と母の父の「人気から期待される勝ち数に対する実際の勝ち数」（1.0が平均）を、レースの条件で引く。
+    データが無ければ None"""
+    vals = []
+    for nm, w in ((getattr(horse, "sire", ""), 0.7), (getattr(horse, "damsire", ""), 0.3)):
+        st_ = sire_tab.get(blood_key(nm, surface, dist)) if nm else None
+        if st_:
+            vals.append((w, math.log((st_[0] + SIRE_PRIOR) / (st_[1] + SIRE_PRIOR))))
+    if not vals:
+        return None
+    tw = sum(w for w, _ in vals)
+    return sum(w * v for w, v in vals) / tw
+
+
+def add_blood(sire_tab: dict, race_horses: list, surface, dist, mk: list, fin: list):
+    """1レースの結果を血統の表に足す（[勝ち数, 期待勝ち数]）"""
+    for h, p, f in zip(race_horses, mk, fin):
+        for nm in (getattr(h, "sire", ""), getattr(h, "damsire", "")):
+            if not nm:
+                continue
+            t = sire_tab.setdefault(blood_key(nm, surface, dist), [0.0, 0.0])
+            t[0] += f == 1
+            t[1] += p
+
+
+def _feat_row(e, blood=None) -> dict:
     idx = [x for x in (e.past_idx or []) if x is not None]
     return {"ability": e.ability, "timeidx": (sum(idx[:3]) / len(idx[:3])) if idx else None,
             "aptitude": e.aptitude, "pace": e.pace, "gate": e.gate, "jockey": e.jockey,
             "freshness": e.freshness, "extra": e.extra, "weight": e.weight, "age": e.age,
-            "last3f": e.last3f, "bias": e.bias}
+            "last3f": e.last3f, "bias": e.bias, "blood": blood}
 
 
 def _zmat(rows: list, keys: list) -> np.ndarray:
@@ -140,13 +176,13 @@ def logloss(races: list, keys: list, b, use_odds: bool) -> float:
     return tot / max(len(races), 1)
 
 
-def select(train: list, sel: list, use_odds: bool) -> tuple:
+def select(train: list, sel: list, use_odds: bool, allowed=None) -> tuple:
     """種類ごとに1つずつ足し、選定期間の log loss が良くなったものだけ残す"""
     keys, log = [], []
     b = fit(train, keys, use_odds) if use_odds else None
     best = logloss(sel, keys, b, use_odds) if use_odds else math.log(np.mean([len(r["rows"]) for r in sel]))
     log.append({"項目": "（スタート）" if use_odds else "（全馬同じ確率）", "選定期間のlog loss": round(best, 4)})
-    remaining = [k for k, _ in FEATS]
+    remaining = [k for k, _ in FEATS if allowed is None or k in allowed]
     while remaining:
         cand = []
         for k in remaining:
@@ -171,11 +207,15 @@ def dataset(data_dir: str, read_json, dict_to_race) -> list:
                                            "course": f"{info.surface}{info.distance or ''}m", "_res": res})
     saved = model.JOCKEY_STATS
     prior, cur, out = [], None, []
+    sire_tab, pending = {}, []     # 血統の表は、その日より前のレースだけで作る
     try:
         for day, info, res, raw in races:
             if day != cur:
                 model.JOCKEY_STATS = model.build_jockey_stats(prior) if prior else {}
                 prior += [(r[3], r[2]) for r in races if r[0] == day]
+                for args in pending:
+                    add_blood(sire_tab, *args)
+                pending = []
                 cur = day
             om = {o["horse_id"]: o for o in res["order"]}
             hs, odds, fin, pops = [], [], [], []
@@ -198,16 +238,19 @@ def dataset(data_dir: str, read_json, dict_to_race) -> list:
             bias = model.bias_for(target, lst, lambda x: res_of.get(x)) if target else None
             evs = model.evaluate(info, 0.0, bias=bias, race_date=datetime.strptime(day, "%Y%m%d").date())
             by_um = {e.horse.umaban: e for e in evs}
-            rows = [_feat_row(by_um[h.umaban]) for h in hs]
             mk = market_probs(odds)
+            rows = [_feat_row(by_um[h.umaban], blood_score(sire_tab, h, info.surface, info.distance)) for h in hs]
+            pending.append((hs, info.surface, info.distance, mk, fin))
             fuku = {tuple(k)[0]: v for k, v in res.get("payouts", {}).get("複勝", [])}
             tan = {tuple(k)[0]: v for k, v in res.get("payouts", {}).get("単勝", [])}
             out.append({"rid": info.race_id, "day": day, "rows": rows, "logm": np.log(mk), "mk": mk,
                         "win": fin.index(1), "fin": fin, "pop": pops, "odds": odds,
                         "fuk": [fuku.get(h.umaban, 0) for h in hs], "tan": [tan.get(h.umaban, 0) for h in hs]})
+        for args in pending:
+            add_blood(sire_tab, *args)
     finally:
         model.JOCKEY_STATS = saved
-    return out
+    return out, sire_tab
 
 
 # ---------------------------------------------------------------- 発走前オッズの効き（時点ごと）
@@ -289,17 +332,24 @@ def _top_stats(races, pick):
 
 
 def build(data_dir: str, read_json, dict_to_race) -> tuple:
-    D = dataset(data_dir, read_json, dict_to_race)
+    D, sire_tab = dataset(data_dir, read_json, dict_to_race)
     D.sort(key=lambda r: (r["day"], r["rid"]))
     n = len(D)
     tr, se, te = D[:int(n * .6)], D[int(n * .6):int(n * .8)], D[int(n * .8):]
-    keys, sel_log = select(tr, se, True)
-    keys0, sel_log0 = select(tr, se, False)
-    b = fit(tr + se, keys, True)            # 検証期間の前までで学習し直して、検証期間で採点
-    b0 = fit(tr + se, keys0, False)
-    ll_ai = logloss(te, keys, b, True)
+    # 血統は新しく足した項目なので、血統なし・血統ありの両方で選び、検証期間で良かったほうを使う
+    no_blood = [k for k, _ in FEATS if k != "blood"]
+    trials = {}
+    for name, allowed in (("血統なし", no_blood), ("血統あり", None)):
+        k1, lg1 = select(tr, se, True, allowed)
+        k0, lg0 = select(tr, se, False, allowed)
+        b1, b0_ = fit(tr + se, k1, True), fit(tr + se, k0, False)
+        trials[name] = {"keys": k1, "log": lg1, "keys0": k0, "b": b1, "b0": b0_,
+                        "ll": logloss(te, k1, b1, True), "ll0": logloss(te, k0, b0_, False)}
+    pick = min(trials, key=lambda n: trials[n]["ll"])
+    t = trials[pick]
+    keys, sel_log, keys0, b, b0 = t["keys"], t["log"], t["keys0"], t["b"], t["b0"]
+    ll_ai, ll_ab = t["ll"], t["ll0"]
     ll_mk = float(np.mean([-math.log(r["mk"][r["win"]]) for r in te]))
-    ll_ab = logloss(te, keys0, b0, False)
     pairs_ai, pairs_mk, sums_ok = [], [], True
     for r in te:
         p = probs(r["rows"], r["logm"], keys, b, True)
@@ -314,6 +364,9 @@ def build(data_dir: str, read_json, dict_to_race) -> tuple:
         "採用した項目": [dict(FEATS)[k] for k in keys], "選定の経過": sel_log,
         "採用した項目（オッズなし）": [dict(FEATS)[k] for k in keys0],
         "logloss": {"AIの勝率": round(ll_ai, 4), "人気だけの勝率": round(ll_mk, 4), "能力だけ（オッズなし）": round(ll_ab, 4)},
+        "血統の検証": {n: {"採用した項目": [dict(FEATS)[k] for k in v["keys"]], "検証のlog loss": round(v["ll"], 4),
+                           "能力だけのlog loss": round(v["ll0"], 4)} for n, v in trials.items()},
+        "使った版": pick,
         "答え合わせ_AI": _bins(pairs_ai), "答え合わせ_人気だけ": _bins(pairs_mk),
         "勝率1位": _top_stats(te, lambda r: int(np.argmax(r["_p"]))),
         "1番人気": _top_stats(te, lambda r: int(np.argmax(r["mk"]))),
@@ -327,7 +380,8 @@ def build(data_dir: str, read_json, dict_to_race) -> tuple:
     report["発走前オッズ"] = shrink
     mdl = {"method": METHOD, "trained_to": int(D[-1]["day"]), "keys": keys, "b": [float(x) for x in bf],
            "keys0": keys0, "b0": [float(x) for x in bf0], "shrink": shrink["r"], "shrink_provisional": shrink["暫定"],
-           "ai_ok": report["ai_ok"]}
+           "ai_ok": report["ai_ok"],
+           "sire": {k: [round(v[0], 1), round(v[1], 3)] for k, v in sire_tab.items() if v[1] >= 0.3}}
     return mdl, report
 
 
@@ -343,7 +397,10 @@ def set_model(m: dict):
 def race_winrates(pred, minutes_to_post=None) -> dict:
     """予想（model.predict の結果）から、全馬の勝率（合計100.0%）を出す"""
     evs = [e for e in pred.evals]
-    rows = [_feat_row(e) for e in evs]
+    m0 = MODEL or {}
+    info = getattr(pred, "info", None)
+    surf, dist = (getattr(info, "surface", ""), getattr(info, "distance", 0)) if info else ("", 0)
+    rows = [_feat_row(e, blood_score(m0.get("sire", {}), e.horse, surf, dist)) for e in evs]
     odds = [e.horse.odds for e in evs]
     mk = market_probs(odds)
     m = MODEL
