@@ -548,6 +548,14 @@ def cmd_validate() -> int:
     out["model_version"] = model.MODEL_VERSION
     out["updated_at"] = now_jst().isoformat(timespec="seconds")
     write_json(path("stats", "validation.json"), out)
+    try:   # 勝率モデル（条件付きロジット）の学習と検証（stats/winrate_model.json, winrate_validation.json）
+        import winrate
+        mdl, rep = winrate.build(DATA_DIR, read_json, dict_to_race)
+        rep["updated_at"] = now_jst().isoformat(timespec="seconds")
+        write_json(path("stats", "winrate_model.json"), mdl)
+        write_json(path("stats", "winrate_validation.json"), rep)
+    except Exception as ex:
+        log_issue(now_jst().strftime("%Y%m%d"), "勝率モデル失敗", "", str(ex)[:200])
     try:   # 弱点分析と穴馬の選び方の検証（stats/weakness.json）
         import weakness
         wk = weakness.run(DATA_DIR, read_json, dict_to_race)

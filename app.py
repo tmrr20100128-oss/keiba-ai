@@ -5,6 +5,8 @@
 """
 import datetime as dt
 import html
+import json
+import os
 
 import pandas as pd
 import streamlit as st
@@ -686,6 +688,76 @@ def load_stats(name):
         return r.json() if r.status_code == 200 else {}
     except Exception:
         return {}
+
+
+WR_CSS = """<style>
+.wr{border:1px solid #222935;background:#12161D;border-radius:12px;padding:12px;margin:0 0 10px;color:#E8EDF3}
+.wr-bar{display:flex;height:22px;border-radius:6px;overflow:hidden;margin:4px 0 8px}
+.wr-bar span{display:block;height:100%;border-right:1px solid #0A0C10;font:700 10px/22px sans-serif;color:#0A0C10;text-align:center;overflow:hidden;white-space:nowrap}
+.wr-r{display:grid;grid-template-columns:2.2em minmax(0,1fr) 3.6em;gap:2px 8px;align-items:center;padding:7px 0;border-bottom:1px solid #1E2430}
+.wr-r .um{font:800 15px/1 'Barlow Condensed','Arial Narrow',sans-serif;text-align:center;border-radius:5px;padding:3px 0}
+.wr-r .nm{font-size:.9rem;font-weight:700;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.wr-r .nm small{color:#A9B4C2;font-weight:500;margin-left:4px}
+.wr-r .pc{font:800 18px/1 'Barlow Condensed','Arial Narrow',sans-serif;text-align:right}
+.wr-r .tr{grid-column:2/4;position:relative;height:9px;background:#222935;border-radius:4px}
+.wr-r .tr i{position:absolute;left:0;top:0;bottom:0;border-radius:4px;background:#13985A}
+.wr-r .tr b{position:absolute;top:-3px;bottom:-3px;width:2px;background:#fff}
+.wr-r .mk{grid-column:2/4;font-size:.72rem;color:#A9B4C2}
+.wr-sum{text-align:right;font-weight:800;margin-top:8px}
+</style>"""
+WR_COLORS = ["#F2C230", "#3FD68A", "#2F7FE8", "#E8618C", "#A78BFA", "#F59E0B", "#22D3EE", "#94A3B8"]
+
+
+def show_winrate_tab(pred, info, date, rank_of):
+    import winrate
+    m = load_stats("winrate_model")
+    if not m:
+        try:
+            with open(os.path.join(os.path.dirname(__file__), "winrate_model.json"), encoding="utf-8") as f:
+                m = json.load(f)
+        except Exception:
+            m = None
+    winrate.set_model(m)
+    mtp = None
+    try:
+        if date == dt.datetime.now(JST).date() and info.start_time and not rank_of:
+            hh, mm = map(int, info.start_time.split(":"))
+            post = dt.datetime.now(JST).replace(hour=hh, minute=mm, second=0, microsecond=0)
+            mtp = (post - dt.datetime.now(JST)).total_seconds() / 60
+    except Exception:
+        mtp = None
+    w = winrate.race_winrates(pred, mtp if (mtp is not None and mtp > 0) else None)
+    if not w.get("ai"):
+        st.info("オッズも能力の評価もそろわないため、勝率を計算できませんでした。")
+        return
+    st.markdown(WR_CSS, unsafe_allow_html=True)
+    idx = sorted(range(len(w["ai"])), key=lambda i: -w["ai"][i])
+    bar = "".join(f'<span style="width:{w["ai"][i]}%;background:{WR_COLORS[k] if k < len(WR_COLORS) else "#475569"}">'
+                  f'{w["umaban"][i] if w["ai"][i] >= 4 else ""}</span>' for k, i in enumerate(idx))
+    top = max(w["ai"]) or 1
+    rows = ""
+    for k, i in enumerate(idx):
+        u = w["umaban"][i]
+        mk = w["market"][i] if w.get("market") else None
+        res = rank_of.get(u)
+        res_html = f'<small>{"🥇" if str(res) == "1" else ""}{res}着</small>' if res else ""
+        scale = 100 / max(top, max(w["market"]) if w.get("market") else top)
+        line = f'<b style="left:{mk * scale:.1f}%"></b>' if mk is not None else ""
+        rows += (f'<div class="wr-r"><span class="um" style="background:{WR_COLORS[k] if k < len(WR_COLORS) else "#475569"};color:#0A0C10">{u}</span>'
+                 f'<span class="nm">{esc(w["name"][i])}{res_html}</span><span class="pc">{w["ai"][i]:.1f}%</span>'
+                 f'<span class="tr"><i style="width:{w["ai"][i] * scale:.1f}%"></i>{line}</span>'
+                 f'<span class="mk">{"人気 " + format(mk, ".1f") + "%" if mk is not None else "オッズ発売前"}</span></div>')
+    label = {"AI": "AIの勝率", "人気だけ": "人気だけの勝率", "能力だけ": "能力だけの勝率（オッズなし）"}.get(w["mode"], "勝率")
+    html_block(f'<div class="wr"><div class="small" style="font-weight:700">🏁 {label}（1着になる確率・全馬で100%）</div>'
+               f'<div class="wr-bar">{bar}</div>{rows}<div class="wr-sum">合計 {sum(w["ai"]):.1f}%</div></div>')
+    st.caption("緑の棒＝AIの勝率、白い線＝人気だけの勝率（1÷単勝オッズを合計100%にそろえたもの）。"
+               "棒が白い線より長い馬は、AIが人気より高く見ている馬です。" + (w.get("note") or ""))
+    v = load_stats("winrate_validation")
+    if v.get("logloss"):
+        st.caption(f"検証（{v['期間']['検証']}）：勝率1位の1着{v['勝率1位']['1着の割合']}・3着内{v['勝率1位']['3着内の割合']}、"
+                   f"1番人気の1着{v['1番人気']['1着の割合']}・3着内{v['1番人気']['3着内の割合']}。"
+                   f"予測の誤差（log loss）はAI {v['logloss']['AIの勝率']}／人気だけ {v['logloss']['人気だけの勝率']}（小さいほど正確）。"
+                   "勝率が正確でも、それだけで利益が出るわけではありません。")
 
 
 ANA_CSS = """<style>
@@ -1390,7 +1462,14 @@ html_block(f"""<div class="kc"><div class="small" style="font-weight:700">🧠 A
 <div style="margin-top:8px;font-size:.88rem">{esc(pred.summary)}</div>
 <div class="small" style="margin-top:4px">{esc(pred.pace_comment)}</div></div>""")
 
-tab1, tab2, tab_ana, tab_g, tab_my, tab3, tab4 = st.tabs(["🐎 出走馬", "🎯 買い目", "🆚 新AI", "📈 グラフ", "🙋 マイ馬券", "📊 分析", "📘 使い方"])
+tab1, tab2, tab_wr, tab_ana, tab_g, tab_my, tab3, tab4 = st.tabs(["🐎 出走馬", "🎯 買い目", "🏁 勝率", "🆚 新AI", "📈 グラフ", "🙋 マイ馬券", "📊 分析", "📘 使い方"])
+
+# ---------------------------------------------------------------- 勝率（全馬の1着確率、合計100.0%）
+with tab_wr:
+    try:
+        show_winrate_tab(pred, info, date, rank_of)
+    except Exception as ex:
+        st.warning(f"勝率を表示できませんでした（{type(ex).__name__}）。ほかのタブはそのまま使えます。")
 
 # ---------------------------------------------------------------- 新AIとの比較（穴馬候補は、検証で人気順を上回ったときだけ出る）
 with tab_ana:
